@@ -72,9 +72,9 @@ if "proactive_busy" not in st.session_state:
 st_autorefresh(interval=10000, key="datarefresh")
 st.title("💬 专属恋人 苑")
 
-# ================= 5. 侧边栏：记忆大脑管理 =================
-with st.sidebar:
-    st.write("### 🧠 她的记忆面板")
+# ================= 5. 主界面折叠面板：记忆管理 =================
+# 用 st.expander 代替侧边栏，手机端直接点开就能看
+with st.expander("🧠 点击展开：她的记忆面板"):
     
     st.write("**📦 记忆备份与恢复**")
     col1, col2 = st.columns(2)
@@ -109,7 +109,6 @@ with st.sidebar:
         st.session_state.messages = [{"role": "system", "content": current_profile}]
         save_memory([])
         st.rerun()
-
 # ================= 6. 展示聊天记录 =================
 for msg in st.session_state.messages:
     if msg["role"] != "system":
