@@ -6,6 +6,7 @@ from openai import OpenAI
 import time
 from streamlit_autorefresh import st_autorefresh
 import json
+import datetime
 
 # ================= 1. 读取 API Key =================
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
@@ -46,14 +47,12 @@ def load_memory():
         with open(MEMORY_FILE, "r", encoding="utf-8") as f:
             try: 
                 history = json.load(f)
-                # 过滤掉可能存在的 system 消息，防止重复
                 return [msg for msg in history if msg.get("role") != "system"]
             except: 
                 return []
     return []
 
 def save_memory(messages):
-    # 保存时，过滤掉 system 消息，只存你们真实的聊天记录
     clean_messages = [msg for msg in messages if msg.get("role") != "system"]
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
@@ -73,9 +72,7 @@ st_autorefresh(interval=10000, key="datarefresh")
 st.title("💬 专属恋人 苑")
 
 # ================= 5. 主界面折叠面板：记忆管理 =================
-# 用 st.expander 代替侧边栏，手机端直接点开就能看
 with st.expander("🧠 点击展开：她的记忆面板"):
-    
     st.write("**📦 记忆备份与恢复**")
     col1, col2 = st.columns(2)
     with col1:
@@ -109,6 +106,7 @@ with st.expander("🧠 点击展开：她的记忆面板"):
         st.session_state.messages = [{"role": "system", "content": current_profile}]
         save_memory([])
         st.rerun()
+
 # ================= 6. 展示聊天记录 =================
 for msg in st.session_state.messages:
     if msg["role"] != "system":
@@ -118,7 +116,13 @@ for msg in st.session_state.messages:
 # ================= 7. 主动发消息机制 =================
 if time.time() - st.session_state.last_interaction > 90 and not st.session_state.proactive_busy:
     st.session_state.proactive_busy = True
-    trigger_prompt = "【系统指令：主动找用户聊一句，分享一件小事或关心一句，字数少于15字。】"
+    
+    utc_now = datetime.datetime.utcnow()
+    bj_now = utc_now + datetime.timedelta(hours=8)
+    time_str = bj_now.strftime("%H:%M")
+    
+    trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句，分享一件小事或关心一句。如果现在是饭点（11:30-13:00，17:30-19:00），请叫我吃饭；如果是深夜（23:00之后），叫我早点睡觉；如果是其他时间，随便分享一件小事。字数少于15字。】"
+    
     temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
     try:
         response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=30)
@@ -143,8 +147,12 @@ if prompt := st.chat_input("给 苑 发消息..."):
         message_placeholder = st.empty()
         full_response = ""
         
+        # 获取北京时间并告诉AI
+        utc_now = datetime.datetime.utcnow()
+        time_str = (utc_now + datetime.timedelta(hours=8)).strftime("%Y年%m月%d日 %H:%M")
+        
         current_profile = load_profile()
-        st.session_state.messages[0]["content"] = current_profile + "\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
+        st.session_state.messages[0]["content"] = current_profile + f"\n【当前现实时间】：{time_str}。请根据这个时间调整你的言行。\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
 
         try:
             # 1. 正常回复
