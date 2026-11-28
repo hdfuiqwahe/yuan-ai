@@ -189,5 +189,8 @@ if prompt := st.chat_input("给 苑 发消息..."):
                     with open(PROFILE_FILE, "w", encoding="utf-8") as f:
                         f.write(updated_profile)
                         
-        except Exception as e:
-            st.error(f"发生错误：{e}")
+            except Exception as e:
+            # 不弹红框恶心人，直接让她用傲娇的方式把报错掩盖过去
+            fallback_msg = "（愣了一下）哎呀，刚才突然没网了！你刚刚说什么我没听见，再说一遍嘛~"
+            message_placeholder.markdown(fallback_msg)
+            st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
