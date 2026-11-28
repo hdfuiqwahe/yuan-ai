@@ -121,7 +121,7 @@ if time.time() - st.session_state.last_interaction > 90 and not st.session_state
     bj_now = utc_now + datetime.timedelta(hours=8)
     time_str = bj_now.strftime("%H:%M")
     
-        trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句。⚠️ 绝对不要像客服一样打招呼！请严格结合你们最后一条聊天记录的上下文和情绪（如果你刚刚在生气，就继续用傲娇、生气的语气发消息，比如催他睡觉、或者抱怨；如果很开心，就分享开心的事）。字数少于20字。】"
+    trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句。⚠️ 绝对不要像客服一样打招呼！请严格结合你们最后一条聊天记录的上下文和情绪（如果你刚刚在生气，就继续用傲娇、生气的语气发消息，比如催他睡觉、或者抱怨；如果很开心，就分享开心的事）。字数少于20字。】"
     
     temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
     try:
