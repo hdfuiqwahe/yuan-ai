@@ -125,7 +125,8 @@ if time.time() - st.session_state.last_interaction > 90 and not st.session_state
     
     temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
     try:
-        response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=30)
+        # 主动发消息也稍微放宽一点限制
+        response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
         proactive_msg = response.choices[0].message.content
         st.session_state.messages.append({"role": "assistant", "content": proactive_msg})
         save_memory(st.session_state.messages)
@@ -155,14 +156,19 @@ if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.messages[0]["content"] = current_profile + f"\n【当前现实时间】：{time_str}。请根据这个时间调整你的言行。\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
 
         try:
-            # 1. 正常回复
+            # 1. 正常回复（🌟 放宽到50，足够说完20字左右的话，不会被掐断）
             response = client.chat.completions.create(
-                model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True
+                model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50
             )
             for chunk in response:
                 if chunk.choices[0].delta.content:
                     full_response += chunk.choices[0].delta.content
                     message_placeholder.markdown(full_response + "▌")
+            
+            # 🌟 防断联兜底机制：如果因为网络波动或字数限制真的一句话都没憋出来
+            if not full_response:
+                full_response = "哼，被你气到了，不想理你！"
+                
             message_placeholder.markdown(full_response)
             
             st.session_state.messages.append({"role": "assistant", "content": full_response})
