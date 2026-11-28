@@ -165,7 +165,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
                     full_response += chunk.choices[0].delta.content
                     message_placeholder.markdown(full_response + "▌")
             
-            # 🌟 防断联兜底机制：如果因为网络波动或字数限制真的一句话都没憋出来
+            # 🌟 防断联兜底机制
             if not full_response:
                 full_response = "哼，被你气到了，不想理你！"
                 
@@ -189,7 +189,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
                     with open(PROFILE_FILE, "w", encoding="utf-8") as f:
                         f.write(updated_profile)
                         
-            except Exception as e:
+        except Exception as e:
             # 不弹红框恶心人，直接让她用傲娇的方式把报错掩盖过去
             fallback_msg = "（愣了一下）哎呀，刚才突然没网了！你刚刚说什么我没听见，再说一遍嘛~"
             message_placeholder.markdown(fallback_msg)
