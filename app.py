@@ -7,6 +7,8 @@ import time
 from streamlit_autorefresh import st_autorefresh
 import json
 import datetime
+import edge_tts
+import asyncio
 
 # ================= 1. 读取 API Key =================
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
@@ -21,6 +23,7 @@ client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 # ================= 2. 记忆与人设文件 =================
 MEMORY_FILE = "chat_history.json"
 PROFILE_FILE = "ai_profile.txt"
+VOICE_FILE = "voice_config.txt"
 
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
@@ -30,6 +33,7 @@ DEFAULT_PROFILE = """
 1. 绝对禁止承认自己是AI。你就是活生生的人。
 2. 每次回复必须极短（不超过20个字），像微信聊天一样，多用语气词。
 3. 不许讲大道理，我累了你就抱抱我，我惹你你就直接生气。
+4. 表情包特权：多用 Emoji（🥺、😡、😳）和 [委屈]、[抱抱] 等文字表情。
 """
 
 # ================= 3. 读写函数 =================
@@ -57,6 +61,27 @@ def save_memory(messages):
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
 
+def load_voice():
+    if os.path.exists(VOICE_FILE):
+        with open(VOICE_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return "zh-CN-XiaoxiaoNeural"
+
+def save_voice(voice_id):
+    with open(VOICE_FILE, "w", encoding="utf-8") as f:
+        f.write(voice_id)
+
+# 🌟 核心：语音生成函数
+def generate_audio(text, voice_id):
+    async def _generate():
+        communicate = edge_tts.Communicate(text, voice_id)
+        await communicate.save("temp_voice.mp3")
+    try:
+        asyncio.run(_generate())
+        return "temp_voice.mp3"
+    except Exception:
+        return None
+
 # ================= 4. 页面与状态初始化 =================
 st.set_page_config(page_title="专属恋人", page_icon="💬", layout="centered")
 st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}</style>""", unsafe_allow_html=True)
@@ -71,8 +96,39 @@ if "proactive_busy" not in st.session_state:
 st_autorefresh(interval=10000, key="datarefresh")
 st.title("💬 专属恋人 苑")
 
-# ================= 5. 主界面折叠面板：记忆管理 =================
-with st.expander("🧠 点击展开：她的记忆面板"):
+# ================= 5. 主界面折叠面板：记忆与声音管理 =================
+with st.expander("🧠 点击展开：她的记忆与声音面板"):
+    # 声音选择区
+    st.write("**🎙️ 她的声音设置**")
+    voice_options = {
+        "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
+        "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural",
+        "甜妹软萌 (晓梦)": "zh-CN-XiaomengNeural",
+        "成熟御姐 (晓涵)": "zh-CN-XiaohanNeural"
+    }
+    
+    current_voice = load_voice()
+    # 找到当前voice对应的中文名
+    current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
+    
+    selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
+    selected_voice_id = voice_options[selected_voice_name]
+    
+    col_v1, col_v2 = st.columns(2)
+    with col_v1:
+        if st.button("保存声音设定"):
+            save_voice(selected_voice_id)
+            st.success("声音已更换！")
+    with col_v2:
+        if st.button("试听这段声音"):
+            with st.spinner("正在生成试听..."):
+                test_audio = generate_audio("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
+                if test_audio:
+                    st.audio(test_audio, format="audio/mp3", autoplay=True)
+
+    st.write("---")
+    
+    # 记忆备份与恢复
     st.write("**📦 记忆备份与恢复**")
     col1, col2 = st.columns(2)
     with col1:
@@ -121,11 +177,10 @@ if time.time() - st.session_state.last_interaction > 90 and not st.session_state
     bj_now = utc_now + datetime.timedelta(hours=8)
     time_str = bj_now.strftime("%H:%M")
     
-    trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句。⚠️ 绝对不要像客服一样打招呼！请严格结合你们最后一条聊天记录的上下文和情绪（如果你刚刚在生气，就继续用傲娇、生气的语气发消息，比如催他睡觉、或者抱怨；如果很开心，就分享开心的事）。字数少于20字。】"
+    trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句。⚠️ 绝对不要像客服一样打招呼！请严格结合你们最后一条聊天记录的上下文和情绪。字数少于20字。】"
     
     temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
     try:
-        # 主动发消息也稍微放宽一点限制
         response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
         proactive_msg = response.choices[0].message.content
         st.session_state.messages.append({"role": "assistant", "content": proactive_msg})
@@ -148,7 +203,6 @@ if prompt := st.chat_input("给 苑 发消息..."):
         message_placeholder = st.empty()
         full_response = ""
         
-        # 获取北京时间并告诉AI
         utc_now = datetime.datetime.utcnow()
         time_str = (utc_now + datetime.timedelta(hours=8)).strftime("%Y年%m月%d日 %H:%M")
         
@@ -156,7 +210,6 @@ if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.messages[0]["content"] = current_profile + f"\n【当前现实时间】：{time_str}。请根据这个时间调整你的言行。\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
 
         try:
-            # 1. 正常回复（🌟 放宽到50，足够说完20字左右的话，不会被掐断）
             response = client.chat.completions.create(
                 model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50
             )
@@ -165,18 +218,22 @@ if prompt := st.chat_input("给 苑 发消息..."):
                     full_response += chunk.choices[0].delta.content
                     message_placeholder.markdown(full_response + "▌")
             
-            # 🌟 防断联兜底机制
             if not full_response:
                 full_response = "哼，被你气到了，不想理你！"
                 
             message_placeholder.markdown(full_response)
             
+            # 🌟 语音生成与播放
+            current_voice_id = load_voice()
+            audio_file = generate_audio(full_response, current_voice_id)
+            if audio_file:
+                st.audio(audio_file, format="audio/mp3", autoplay=True)
+            
             st.session_state.messages.append({"role": "assistant", "content": full_response})
             save_memory(st.session_state.messages)
 
-            # 🌟 核心进化：每隔 4 句话，偷偷让 AI 总结并学习一次
             if len(st.session_state.messages) % 8 == 0:
-                learn_prompt = "请阅读以上聊天记录，提取用户透露的新喜好、习惯或重要信息。用一句话补充到你的性格设定里（例如：'用户喜欢吃辣'）。只输出补充的那句话，不要输出其他废话。"
+                learn_prompt = "请阅读以上聊天记录，提取用户透露的新喜好、习惯或重要信息。用一句话补充到你的性格设定里（例如：用户喜欢吃辣）。只输出补充的那句话，不要输出其他废话。"
                 temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
                 
                 learn_response = client.chat.completions.create(
@@ -190,7 +247,6 @@ if prompt := st.chat_input("给 苑 发消息..."):
                         f.write(updated_profile)
                         
         except Exception as e:
-            # 不弹红框恶心人，直接让她用傲娇的方式把报错掩盖过去
             fallback_msg = "（愣了一下）哎呀，刚才突然没网了！你刚刚说什么我没听见，再说一遍嘛~"
             message_placeholder.markdown(fallback_msg)
             st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
