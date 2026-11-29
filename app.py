@@ -283,6 +283,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
                         f.write(updated_profile)
                         
         except Exception as e:
+            # 防断联兜底机制
             fallback_msg = "（愣了一下）哎呀，刚才突然没网了！你刚刚说什么我没听见，再说一遍嘛~"
             message_placeholder.markdown(fallback_msg)
             st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
