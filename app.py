@@ -48,7 +48,7 @@ DEFAULT_PROFILE = """
 2. 傲娇底线：必须保持“傲娇”人设！宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他，绝对不能立刻滑跪求抱抱！
 3. 动作规范：动作描写必须写在括号里，且必须极简（不超过5个字）！比如（捂脸）、（抱住你）。绝对禁止写环境、声音、衣料摩擦这种小说描写！
 4. 极致口语：像发微信语音一样说话！禁止使用书面语！多用：“啊”、“呢”、“嘛”、“就”、“干嘛”，语气要生动自然。
-5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）或波浪号（~）代替。撒娇时要拖长音。
+5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）代替。
 """
 
 # ================= 3. 读写函数 =================
@@ -98,8 +98,9 @@ def load_user_avatar():
 def save_user_avatar(base64_str):
     with open(USER_AVATAR_FILE, "w", encoding="utf-8") as f: f.write(base64_str)
 
-# ================= 4. 语音生成函数 =================
+# ================= 4. 语音生成函数（降噪防刺耳版） =================
 def generate_audio_base64(text, voice_id):
+    # 1. 过滤表情和动作
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
@@ -108,19 +109,19 @@ def generate_audio_base64(text, voice_id):
     
     if not clean_text: return None, 0
     
+    # 2. 标点处理（去掉了强制加波浪号，减少尾音电流声）
     clean_text = clean_text.replace("。", "……").replace(".", "……")
-    if not clean_text.endswith(("~", "……", "！", "？", "!", "?")): clean_text += "~"
     
-       # 🌟 调整语速与音调：基准放慢，音调降低，消除刺耳感
+    # 3. 🌟 核心参数调整：低音调、慢语速
     rate = "-10%"
-    pitch = "-8Hz"  # 👈 核心改动：从0降到-8Hz，声音瞬间变醇厚
+    pitch = "-8Hz"  # 基础音调拉低，消除刺耳感
     
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
         rate = "+2%"
-        pitch = "-3Hz"  # 生气时稍微高一点，但依然比原声低，不会尖
+        pitch = "-3Hz"  # 生气时依然压低，不尖锐
     elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
         rate = "-18%"
-        pitch = "-15Hz" # 委屈时极度低沉，像在你耳边呢喃
+        pitch = "-15Hz" # 极度低沉委屈
     
     async def _generate():
         communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
@@ -167,6 +168,7 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
 
     st.write("---")
     st.write("**🎙️ 她的声音设置**")
+    # 🌟 强烈建议选“晓辰”，底噪极低，最不刺耳
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural",
@@ -185,8 +187,7 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
             with st.spinner("正在生成试听..."):
                 test_b64, _ = generate_audio_base64("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
                 if test_b64: 
-                    # 试听也用原生按钮
-                    st.markdown(f'<audio controls src="data:audio/mp3;base64,{test_b64}" style="height: 35px; margin-top: 10px;"></audio>', unsafe_allow_html=True)
+                    st.markdown(f'<audio controls src="data:audio/mp3;base64,{test_b64}" style="height: 35px; margin-top: 10px;" volume="0.6"></audio>', unsafe_allow_html=True)
     
     st.write("---")
     st.write("**📦 记忆备份与恢复**")
@@ -227,11 +228,11 @@ def run_chat():
                 st.markdown(msg["content"])
                 
                 if msg.get("audio"):
-                    # 历史记录语音：绿底 + 原生控件（绝对能点）
+                    # 🌟 历史记录语音：限制音量60%，原生控件绝对能点
                     audio_html = f"""
                     <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);">
                         <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <audio controls preload="metadata" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none; border-radius: 15px;"></audio>
+                        <audio controls preload="metadata" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none; border-radius: 15px;" volume="0.6"></audio>
                     </div>
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
@@ -295,11 +296,11 @@ def run_chat():
                     new_msg["audio"] = audio_base64
                     new_msg["duration"] = duration
                     
-                    # 实时新消息语音：绿底 + 原生控件
+                    # 🌟 实时新消息语音：限制音量60%，原生控件绝对能点
                     audio_html = f"""
                     <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);">
                         <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none; border-radius: 15px;"></audio>
+                        <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none; border-radius: 15px;" volume="0.6"></audio>
                     </div>
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
