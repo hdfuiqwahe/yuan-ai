@@ -79,9 +79,15 @@ def save_voice(voice_id):
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         f.write(voice_id)
 
-# 🌟 核心：语音生成函数（去除前缀 + 情绪控制 + Base64编码）
+# 🌟 核心：语音生成函数（去除前缀 + 剔除括号 + 情绪控制 + Base64编码）
 def generate_audio_base64(text, voice_id):
+    # 1. 剔除【语音 5s】这类前缀
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
+    
+    # 2. 🌟 新增的这行：剔除中英文括号以及里面的动作描写，防止被读出来
+    clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
+    
+    # 3. 如果全句都是动作（比如只剩空气），就不生成语音了
     if not clean_text:
         return None, 0
     
