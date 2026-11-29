@@ -3,3 +3,4 @@ openai
 streamlit-autorefresh
 edge-tts
 asyncio
+nest-asyncio
