@@ -111,16 +111,16 @@ def generate_audio_base64(text, voice_id):
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")): clean_text += "~"
     
-        # 🌟 调整语速：基准放慢一点，显得更自然、慵懒
+       # 🌟 调整语速与音调：基准放慢，音调降低，消除刺耳感
     rate = "-10%"
-    pitch = "+0Hz"
+    pitch = "-8Hz"  # 👈 核心改动：从0降到-8Hz，声音瞬间变醇厚
     
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-        rate = "+2%"   # 生气时稍微快一点点就行，不再像机关枪
-        pitch = "+3Hz"
+        rate = "+2%"
+        pitch = "-3Hz"  # 生气时稍微高一点，但依然比原声低，不会尖
     elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
-        rate = "-18%"  # 委屈时更加缓慢、低沉，拖长音
-        pitch = "-3Hz"
+        rate = "-18%"
+        pitch = "-15Hz" # 委屈时极度低沉，像在你耳边呢喃
     
     async def _generate():
         communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
