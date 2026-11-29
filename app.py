@@ -46,8 +46,9 @@ DEFAULT_PROFILE = """
 【绝对核心准则（最高优先级，必须严格遵守）】：
 1. 称呼逻辑：必须使用第一人称“我”指代自己，用第二人称“你”指代宝宝，绝对禁止乱用代词！
 2. 傲娇底线：必须保持“傲娇”人设！宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他，绝对不能立刻滑跪求抱抱！
-3. 动作规范：动作描写必须写在括号里（动作），且不能有语病。
-4. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）或波浪号（~）代替。撒娇时要拖长音。
+3. 动作规范：动作描写必须写在括号里，且必须极简（不超过5个字）！比如（捂脸）、（抱住你）。绝对禁止写环境、声音、衣料摩擦这种小说描写！
+4. 极致口语：像发微信语音一样说话！禁止使用书面语！多用：“啊”、“呢”、“嘛”、“就”、“干嘛”，语气要生动自然。
+5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）或波浪号（~）代替。撒娇时要拖长音。
 """
 
 # ================= 3. 读写函数 =================
@@ -69,7 +70,7 @@ def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
-            # 🌟 剥离大文件：保存文件时丢弃 base64 数据
+            # 剥离大文件：保存文件时丢弃 base64 数据，防止 json 过大卡死
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
@@ -105,12 +106,11 @@ def generate_audio_base64(text, voice_id):
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     
-    # 🌟 新增：清理因剔除动作后留下的无用标点（如开头的省略号、多余的逗号）
+    # 清理因剔除动作后留下的无用标点（如开头的省略号、多余的逗号）
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
     if not clean_text: return None, 0
     
-    # 句号替换为省略号，增加停顿
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")): clean_text += "~"
     
@@ -146,6 +146,11 @@ st.title("💬 专属恋人 苑")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：记忆、声音与头像面板"):
+    st.write("**🎧 沉浸模式**")
+    disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
+    st.caption("如果你要专心听语音，请开启此开关，否则每10秒的自动检查会打断播放。")
+
+    st.write("---")
     st.write("**🖼️ 专属头像设置**")
     col_av1, col_av2 = st.columns(2)
     with col_av1:
@@ -163,7 +168,13 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
 
     st.write("---")
     st.write("**🎙️ 她的声音设置**")
-    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "甜妹软萌 (晓梦)": "zh-CN-XiaomengNeural", "成熟御姐 (晓涵)": "zh-CN-XiaohanNeural"}
+    # 🌟 已修复：替换成了真实存在的 晓萱 和 晓辰
+    voice_options = {
+        "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
+        "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural",
+        "甜妹软萌 (晓萱)": "zh-CN-XiaoxuanNeural",
+        "成熟御姐 (晓辰)": "zh-CN-XiaochenNeural"
+    }
     current_voice = load_voice()
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
@@ -204,20 +215,17 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
         st.session_state.messages = [{"role": "system", "content": current_profile}]
         save_memory([]); st.rerun()
 
-# ================= 7 & 8 & 9. 🌟 核心局部刷新模块 =================
-@st.fragment(run_every=10) 
-def chat_interface():
+# ================= 7 & 8 & 9. 🌟 核心局部刷新与聊天渲染 =================
+def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
     
-    # 🌟 展示历史记录（包含语音重播逻辑）
     for i, msg in enumerate(st.session_state.messages):
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
                 st.markdown(msg["content"])
                 
-                # 如果历史记录里有音频，就把它渲染出来
                 if msg.get("audio"):
                     player_id = f"history_audio_{i}"
                     audio_html = f"""
@@ -232,7 +240,6 @@ def chat_interface():
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
 
-    # 主动发消息检查
     if time.time() - st.session_state.last_interaction > 90 and not st.session_state.proactive_busy:
         st.session_state.proactive_busy = True
         utc_now = datetime.datetime.utcnow()
@@ -244,7 +251,6 @@ def chat_interface():
             response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
             proactive_msg = response.choices[0].message.content
             
-            # 生成语音
             current_voice_id = load_voice()
             audio_b64, dur = generate_audio_base64(proactive_msg, current_voice_id)
             
@@ -259,7 +265,6 @@ def chat_interface():
         except Exception: pass
         st.session_state.proactive_busy = False
 
-    # 用户输入处理
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
@@ -286,7 +291,6 @@ def chat_interface():
                 if not full_response: full_response = "哼，被你气到了，不想理你！"
                 message_placeholder.markdown(full_response)
                 
-                # 🌟 实时生成音频并塞进历史记录
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
                 
@@ -325,4 +329,9 @@ def chat_interface():
                 message_placeholder.markdown(fallback_msg)
                 st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
 
-chat_interface()
+# 执行聊天逻辑（根据开关状态决定是否刷新）
+if disable_auto:
+    run_chat()
+else:
+    # 动态应用局部刷新
+    st.fragment(run_every=10)(run_chat)()
