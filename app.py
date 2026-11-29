@@ -31,7 +31,8 @@ client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 MEMORY_FILE = "chat_history.json"
 PROFILE_FILE = "ai_profile.txt"
 VOICE_FILE = "voice_config.txt"
-AVATAR_FILE = "ai_avatar.txt"  # 头像存储文件
+AVATAR_FILE = "ai_avatar.txt"         # AI头像存储文件
+USER_AVATAR_FILE = "user_avatar.txt"  # 🌟 用户头像存储文件 (新增)
 
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
@@ -85,37 +86,42 @@ def save_voice(voice_id):
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         f.write(voice_id)
 
+# 🌟 AI 头像管理
 def load_avatar():
     if os.path.exists(AVATAR_FILE):
         with open(AVATAR_FILE, "r", encoding="utf-8") as f:
             return f.read().strip()
-    return "👧"  # 默认头像 Emoji
+    return "👧"  # AI 默认头像
 
 def save_avatar(base64_str):
     with open(AVATAR_FILE, "w", encoding="utf-8") as f:
         f.write(base64_str)
 
+# 🌟 用户头像管理 (新增)
+def load_user_avatar():
+    if os.path.exists(USER_AVATAR_FILE):
+        with open(USER_AVATAR_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return "🧑"  # 用户默认头像
+
+def save_user_avatar(base64_str):
+    with open(USER_AVATAR_FILE, "w", encoding="utf-8") as f:
+        f.write(base64_str)
+
 # ================= 4. 🌟 语音生成函数（极致拟真过滤版）=================
 def generate_audio_base64(text, voice_id):
-    # 1. 剔除【语音 5s】
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
-    # 2. 剔除括号里的动作 (叹气)
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
-    # 3. 剔除方括号里的文字表情 [委屈]、[抱抱]
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
-    # 4. 剔除所有的 Emoji 符号
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     
     if not clean_text:
         return None, 0
     
-    # 5. 真人标点替换魔法（句号替换为省略号）
     clean_text = clean_text.replace("。", "……").replace(".", "……")
-    # 如果没有标点结尾，加上波浪号
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")):
         clean_text += "~"
     
-    # 6. 情绪语速微调
     rate = "+0%"
     pitch = "+0Hz"
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
@@ -153,19 +159,31 @@ if "proactive_busy" not in st.session_state:
 st_autorefresh(interval=10000, key="datarefresh")
 st.title("💬 专属恋人 苑")
 
-# ================= 6. 主界面折叠面板：记忆、声音与头像管理 =================
-with st.expander("🧠 点击展开：她的记忆、声音与头像面板"):
-    # 🌟 头像上传区
-    st.write("**🖼️ 她的专属头像**")
-    avatar_image = st.file_uploader("上传一张图片作为她的头像 (jpg/png)", type=["jpg", "jpeg", "png"])
-    if avatar_image is not None:
-        bytes_data = avatar_image.getvalue()
-        b64_encoded = base64.b64encode(bytes_data).decode("utf-8")
-        avatar_data_url = f"data:image/png;base64,{b64_encoded}"
-        save_avatar(avatar_data_url)
-        st.success("头像更新成功！")
-        time.sleep(1)
-        st.rerun()
+# ================= 6. 主界面折叠面板：记忆、声音与双头像管理 =================
+with st.expander("🧠 点击展开：记忆、声音与头像面板"):
+    # 🌟 双头像上传区
+    st.write("**🖼️ 专属头像设置**")
+    col_av1, col_av2 = st.columns(2)
+    
+    with col_av1:
+        st.write("她的头像")
+        avatar_image = st.file_uploader("上传她的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
+        if avatar_image is not None:
+            b64 = base64.b64encode(avatar_image.getvalue()).decode("utf-8")
+            save_avatar(f"data:image/png;base64,{b64}")
+            st.success("她的头像已更新！")
+            time.sleep(1)
+            st.rerun()
+            
+    with col_av2:
+        st.write("你的头像")
+        user_avatar_image = st.file_uploader("上传你的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
+        if user_avatar_image is not None:
+            b64 = base64.b64encode(user_avatar_image.getvalue()).decode("utf-8")
+            save_user_avatar(f"data:image/png;base64,{b64}")
+            st.success("你的头像已更新！")
+            time.sleep(1)
+            st.rerun()
 
     st.write("---")
     
@@ -234,12 +252,13 @@ with st.expander("🧠 点击展开：她的记忆、声音与头像面板"):
         save_memory([])
         st.rerun()
 
-# ================= 7. 展示聊天记录（支持动态头像） =================
+# ================= 7. 展示聊天记录（双动态头像） =================
 current_avatar = load_avatar()
+current_user_avatar = load_user_avatar()  # 🌟 加载你的头像
 for msg in st.session_state.messages:
     if msg["role"] != "system":
-        # AI 用你上传的图，你用一个帅气的男生 Emoji 🧑
-        avatar_to_use = current_avatar if msg["role"] == "assistant" else "🧑"
+        # 区分加载：AI 用当前头像，你用自己的头像
+        avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
         with st.chat_message(msg["role"], avatar=avatar_to_use):
             st.markdown(msg["content"])
 
@@ -268,10 +287,12 @@ if prompt := st.chat_input("给 苑 发消息..."):
     st.session_state.last_interaction = time.time()
     st.session_state.proactive_busy = False
     
-    with st.chat_message("user", avatar="🧑"):
+    # 🌟 你的气泡使用你的自定义头像
+    with st.chat_message("user", avatar=current_user_avatar):
         st.markdown(prompt)
     st.session_state.messages.append({"role": "user", "content": prompt})
 
+    # 🌟 苑的气泡使用她的自定义头像
     with st.chat_message("assistant", avatar=current_avatar):
         message_placeholder = st.empty()
         full_response = ""
