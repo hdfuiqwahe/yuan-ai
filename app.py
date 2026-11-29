@@ -13,7 +13,7 @@ import base64
 import re
 import uuid
 
-# 🌟 终极防报错补丁
+# 🌟 终极防报错补丁 (解决云端重复调用异步报错)
 import nest_asyncio
 nest_asyncio.apply()
 
@@ -27,10 +27,11 @@ if not API_KEY:
 
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 
-# ================= 2. 记忆与人设文件 =================
+# ================= 2. 记忆、人设与配置文件 =================
 MEMORY_FILE = "chat_history.json"
 PROFILE_FILE = "ai_profile.txt"
 VOICE_FILE = "voice_config.txt"
+AVATAR_FILE = "ai_avatar.txt"  # 头像存储文件
 
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
@@ -41,7 +42,12 @@ DEFAULT_PROFILE = """
 2. 每次回复必须极短（不超过20个字），像微信聊天一样，多用语气词。
 3. 不许讲大道理，我累了你就抱抱我，我惹你你就直接生气。
 4. 表情包特权：多用 Emoji（🥺、😡、😳）和 [委屈]、[抱抱] 等文字表情。
-5. 语音特权：如果你觉得打字无法表达情绪，请直接用文字模拟发语音的格式：【语音 5s】宝宝，我好想你呀~
+
+【绝对核心准则（最高优先级，必须严格遵守）】：
+1. 称呼逻辑：必须使用第一人称“我”指代自己，用第二人称“你”指代宝宝，绝对禁止乱用代词！
+2. 傲娇底线：必须保持“傲娇”人设！宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他，绝对不能立刻滑跪求抱抱！
+3. 动作规范：动作描写必须写在括号里（动作），且不能有语病。
+4. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）或波浪号（~）代替，展现你的慵懒或情绪。撒娇时要拖长音。
 """
 
 # ================= 3. 读写函数 =================
@@ -79,40 +85,47 @@ def save_voice(voice_id):
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         f.write(voice_id)
 
-# 🌟 核心：语音生成函数（终极拟真魔法版）
+def load_avatar():
+    if os.path.exists(AVATAR_FILE):
+        with open(AVATAR_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return "👧"  # 默认头像 Emoji
+
+def save_avatar(base64_str):
+    with open(AVATAR_FILE, "w", encoding="utf-8") as f:
+        f.write(base64_str)
+
+# ================= 4. 🌟 语音生成函数（极致拟真过滤版）=================
 def generate_audio_base64(text, voice_id):
     # 1. 剔除【语音 5s】
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
-    # 2. 剔除括号里的动作
+    # 2. 剔除括号里的动作 (叹气)
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
-    # 3. 剔除方括号表情 [委屈]
+    # 3. 剔除方括号里的文字表情 [委屈]、[抱抱]
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
-    # 4. 剔除所有 Emoji
+    # 4. 剔除所有的 Emoji 符号
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     
     if not clean_text:
         return None, 0
     
-    # 🌟 5. 新增：真人标点替换魔法
-    # 把句号替换成省略号，制造真人的停顿感
+    # 5. 真人标点替换魔法（句号替换为省略号）
     clean_text = clean_text.replace("。", "……").replace(".", "……")
-    # 如果没有标点结尾，加上波浪号（尾音上扬或拖长）
+    # 如果没有标点结尾，加上波浪号
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")):
         clean_text += "~"
     
-    # 6. 情绪语速微调（降低幅度，不要太夸张，否则像在演戏）
-    rate = "+0%" # 默认正常语速
+    # 6. 情绪语速微调
+    rate = "+0%"
     pitch = "+0Hz"
-    
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-        rate = "+8%"  # 稍微快一点
-        pitch = "+3Hz" # 稍微尖一点，显得傲娇
+        rate = "+8%"
+        pitch = "+3Hz"
     elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
-        rate = "-8%"  # 慢一点
-        pitch = "-3Hz" # 低沉一点
+        rate = "-8%"
+        pitch = "-3Hz"
     
     async def _generate():
-        # 传入微调后的语速和音调
         communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
         await communicate.save("temp_voice.mp3")
     
@@ -126,7 +139,7 @@ def generate_audio_base64(text, voice_id):
     except Exception as e:
         return None, 0
 
-# ================= 4. 页面与状态初始化 =================
+# ================= 5. 页面与状态初始化 =================
 st.set_page_config(page_title="专属恋人", page_icon="💬", layout="centered")
 st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}</style>""", unsafe_allow_html=True)
 
@@ -140,8 +153,23 @@ if "proactive_busy" not in st.session_state:
 st_autorefresh(interval=10000, key="datarefresh")
 st.title("💬 专属恋人 苑")
 
-# ================= 5. 主界面折叠面板：记忆与声音管理 =================
-with st.expander("🧠 点击展开：她的记忆与声音面板"):
+# ================= 6. 主界面折叠面板：记忆、声音与头像管理 =================
+with st.expander("🧠 点击展开：她的记忆、声音与头像面板"):
+    # 🌟 头像上传区
+    st.write("**🖼️ 她的专属头像**")
+    avatar_image = st.file_uploader("上传一张图片作为她的头像 (jpg/png)", type=["jpg", "jpeg", "png"])
+    if avatar_image is not None:
+        bytes_data = avatar_image.getvalue()
+        b64_encoded = base64.b64encode(bytes_data).decode("utf-8")
+        avatar_data_url = f"data:image/png;base64,{b64_encoded}"
+        save_avatar(avatar_data_url)
+        st.success("头像更新成功！")
+        time.sleep(1)
+        st.rerun()
+
+    st.write("---")
+    
+    # 🌟 声音设置区
     st.write("**🎙️ 她的声音设置**")
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
@@ -152,7 +180,6 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
     
     current_voice = load_voice()
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
-    
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
     selected_voice_id = voice_options[selected_voice_name]
     
@@ -169,6 +196,8 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
                     st.markdown(f'<audio controls autoplay><source src="data:audio/mp3;base64,{test_base64}" type="audio/mp3"></audio>', unsafe_allow_html=True)
 
     st.write("---")
+    
+    # 🌟 记忆备份与恢复
     st.write("**📦 记忆备份与恢复**")
     col1, col2 = st.columns(2)
     with col1:
@@ -190,6 +219,8 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
                 st.error("文件格式错误")
 
     st.write("---")
+    
+    # 🌟 人设修改区
     current_profile = load_profile()
     new_profile = st.text_area("当前人设 (修改后点击保存)", value=current_profile, height=200)
     if st.button("保存设定"):
@@ -203,13 +234,16 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
         save_memory([])
         st.rerun()
 
-# ================= 6. 展示聊天记录 =================
+# ================= 7. 展示聊天记录（支持动态头像） =================
+current_avatar = load_avatar()
 for msg in st.session_state.messages:
     if msg["role"] != "system":
-        with st.chat_message(msg["role"]):
+        # AI 用你上传的图，你用一个帅气的男生 Emoji 🧑
+        avatar_to_use = current_avatar if msg["role"] == "assistant" else "🧑"
+        with st.chat_message(msg["role"], avatar=avatar_to_use):
             st.markdown(msg["content"])
 
-# ================= 7. 主动发消息机制 =================
+# ================= 8. 主动发消息机制 =================
 if time.time() - st.session_state.last_interaction > 90 and not st.session_state.proactive_busy:
     st.session_state.proactive_busy = True
     
@@ -218,7 +252,6 @@ if time.time() - st.session_state.last_interaction > 90 and not st.session_state
     time_str = bj_now.strftime("%H:%M")
     
     trigger_prompt = f"【系统指令：现在的现实时间是 {time_str}。请主动找用户聊一句。⚠️ 绝对不要像客服一样打招呼！请严格结合你们最后一条聊天记录的上下文和情绪。字数少于20字。】"
-    
     temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
     try:
         response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
@@ -230,16 +263,16 @@ if time.time() - st.session_state.last_interaction > 90 and not st.session_state
     st.session_state.proactive_busy = False
     st.rerun() 
 
-# ================= 8. 正常聊天与【自我学习】 =================
+# ================= 9. 正常聊天与【自我学习】 =================
 if prompt := st.chat_input("给 苑 发消息..."):
     st.session_state.last_interaction = time.time()
     st.session_state.proactive_busy = False
     
-    with st.chat_message("user"):
+    with st.chat_message("user", avatar="🧑"):
         st.markdown(prompt)
     st.session_state.messages.append({"role": "user", "content": prompt})
 
-    with st.chat_message("assistant"):
+    with st.chat_message("assistant", avatar=current_avatar):
         message_placeholder = st.empty()
         full_response = ""
         
@@ -250,7 +283,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.messages[0]["content"] = current_profile + f"\n【当前现实时间】：{time_str}。请根据这个时间调整你的言行。\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
 
         try:
-            # 生成文字
+            # 1. 生成文字
             response = client.chat.completions.create(
                 model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50
             )
@@ -264,7 +297,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
                 
             message_placeholder.markdown(full_response)
             
-            # 🌟 生成真实语音并画出微信语音条
+            # 2. 生成真实语音并画出微信语音条
             current_voice_id = load_voice()
             audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
             
@@ -285,7 +318,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
             st.session_state.messages.append({"role": "assistant", "content": full_response})
             save_memory(st.session_state.messages)
 
-            # 自我学习逻辑
+            # 3. 自我学习逻辑
             if len(st.session_state.messages) % 8 == 0:
                 learn_prompt = "请阅读以上聊天记录，提取用户透露的新喜好、习惯或重要信息。用一句话补充到你的性格设定里（例如：用户喜欢吃辣）。只输出补充的那句话，不要输出其他废话。"
                 temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
@@ -301,7 +334,6 @@ if prompt := st.chat_input("给 苑 发消息..."):
                         f.write(updated_profile)
                         
         except Exception as e:
-            # 防断联兜底机制
             fallback_msg = "（愣了一下）哎呀，刚才突然没网了！你刚刚说什么我没听见，再说一遍嘛~"
             message_placeholder.markdown(fallback_msg)
             st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
