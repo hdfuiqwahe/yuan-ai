@@ -105,8 +105,12 @@ def generate_audio_base64(text, voice_id):
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     
+    # 🌟 新增：清理因剔除动作后留下的无用标点（如开头的省略号、多余的逗号）
+    clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
+    
     if not clean_text: return None, 0
     
+    # 句号替换为省略号，增加停顿
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")): clean_text += "~"
     
