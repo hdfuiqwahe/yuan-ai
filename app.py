@@ -66,7 +66,11 @@ def load_memory():
     return []
 
 def save_memory(messages):
-    clean_messages = [msg for msg in messages if msg.get("role") != "system"]
+    clean_messages = []
+    for msg in messages:
+        if msg.get("role") != "system":
+            # 🌟 剥离大文件：保存文件时丢弃 base64 数据
+            clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
 
@@ -136,7 +140,7 @@ if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = F
 
 st.title("💬 专属恋人 苑")
 
-# ================= 6. 侧边面板（保持不变）=================
+# ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：记忆、声音与头像面板"):
     st.write("**🖼️ 专属头像设置**")
     col_av1, col_av2 = st.columns(2)
@@ -196,18 +200,33 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
         st.session_state.messages = [{"role": "system", "content": current_profile}]
         save_memory([]); st.rerun()
 
-# ================= 7 & 8 & 9. 🌟 核心局部刷新模块 (解决闪白) =================
-@st.fragment(run_every=10) # 🌟 每 10 秒仅在局部运行，不再全局闪白
+# ================= 7 & 8 & 9. 🌟 核心局部刷新模块 =================
+@st.fragment(run_every=10) 
 def chat_interface():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
     
-    # 展示历史记录
-    for msg in st.session_state.messages:
+    # 🌟 展示历史记录（包含语音重播逻辑）
+    for i, msg in enumerate(st.session_state.messages):
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
                 st.markdown(msg["content"])
+                
+                # 如果历史记录里有音频，就把它渲染出来
+                if msg.get("audio"):
+                    player_id = f"history_audio_{i}"
+                    audio_html = f"""
+                    <div style="display: flex; align-items: center; background-color: #95ec69; padding: 8px 15px; border-radius: 20px; width: fit-content; max-width: 80%; cursor: pointer; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);" 
+                         onclick="var a = document.getElementById('{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
+                        <span style="font-size: 16px; margin-right: 8px;">🔊</span>
+                        <span style="font-size: 14px;">{msg.get("duration", 3)}''</span>
+                        <audio id="{player_id}" style="display:none;">
+                            <source src="data:audio/mp3;base64,{msg["audio"]}" type="audio/mp3">
+                        </audio>
+                    </div>
+                    """
+                    st.markdown(audio_html, unsafe_allow_html=True)
 
     # 主动发消息检查
     if time.time() - st.session_state.last_interaction > 90 and not st.session_state.proactive_busy:
@@ -220,7 +239,17 @@ def chat_interface():
         try:
             response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
             proactive_msg = response.choices[0].message.content
-            st.session_state.messages.append({"role": "assistant", "content": proactive_msg})
+            
+            # 生成语音
+            current_voice_id = load_voice()
+            audio_b64, dur = generate_audio_base64(proactive_msg, current_voice_id)
+            
+            new_msg = {"role": "assistant", "content": proactive_msg}
+            if audio_b64:
+                new_msg["audio"] = audio_b64
+                new_msg["duration"] = dur
+                
+            st.session_state.messages.append(new_msg)
             save_memory(st.session_state.messages)
             st.session_state.last_interaction = time.time()
         except Exception: pass
@@ -253,23 +282,29 @@ def chat_interface():
                 if not full_response: full_response = "哼，被你气到了，不想理你！"
                 message_placeholder.markdown(full_response)
                 
+                # 🌟 实时生成音频并塞进历史记录
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
+                
+                new_msg = {"role": "assistant", "content": full_response}
                 if audio_base64:
+                    new_msg["audio"] = audio_base64
+                    new_msg["duration"] = duration
+                    
                     player_id = str(uuid.uuid4())[:8]
                     audio_html = f"""
                     <div style="display: flex; align-items: center; background-color: #95ec69; padding: 8px 15px; border-radius: 20px; width: fit-content; max-width: 80%; cursor: pointer; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);" 
-                         onclick="var a = document.getElementById('audio_{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
+                         onclick="var a = document.getElementById('{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
                         <span style="font-size: 16px; margin-right: 8px;">🔊</span>
                         <span style="font-size: 14px;">{duration}''</span>
-                        <audio id="audio_{player_id}" autoplay style="display:none;">
+                        <audio id="{player_id}" autoplay style="display:none;">
                             <source src="data:audio/mp3;base64,{audio_base64}" type="audio/mp3">
                         </audio>
                     </div>
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
                 
-                st.session_state.messages.append({"role": "assistant", "content": full_response})
+                st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
 
                 if len(st.session_state.messages) % 8 == 0:
@@ -286,5 +321,4 @@ def chat_interface():
                 message_placeholder.markdown(fallback_msg)
                 st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
 
-# 启动局部刷新组件
 chat_interface()
