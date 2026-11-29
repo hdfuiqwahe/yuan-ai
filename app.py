@@ -111,13 +111,15 @@ def generate_audio_base64(text, voice_id):
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     if not clean_text.endswith(("~", "……", "！", "？", "!", "?")): clean_text += "~"
     
-    rate = "+0%"
+        # 🌟 调整语速：基准放慢一点，显得更自然、慵懒
+    rate = "-10%"
     pitch = "+0Hz"
+    
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-        rate = "+8%"
+        rate = "+2%"   # 生气时稍微快一点点就行，不再像机关枪
         pitch = "+3Hz"
     elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
-        rate = "-8%"
+        rate = "-18%"  # 委屈时更加缓慢、低沉，拖长音
         pitch = "-3Hz"
     
     async def _generate():
