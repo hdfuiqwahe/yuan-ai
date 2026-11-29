@@ -9,6 +9,13 @@ import json
 import datetime
 import edge_tts
 import asyncio
+import base64
+import re
+import uuid
+
+# 🌟 终极防报错补丁
+import nest_asyncio
+nest_asyncio.apply()
 
 # ================= 1. 读取 API Key =================
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
@@ -34,6 +41,7 @@ DEFAULT_PROFILE = """
 2. 每次回复必须极短（不超过20个字），像微信聊天一样，多用语气词。
 3. 不许讲大道理，我累了你就抱抱我，我惹你你就直接生气。
 4. 表情包特权：多用 Emoji（🥺、😡、😳）和 [委屈]、[抱抱] 等文字表情。
+5. 语音特权：如果你觉得打字无法表达情绪，请直接用文字模拟发语音的格式：【语音 5s】宝宝，我好想你呀~
 """
 
 # ================= 3. 读写函数 =================
@@ -71,16 +79,34 @@ def save_voice(voice_id):
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         f.write(voice_id)
 
-# 🌟 核心：语音生成函数
-def generate_audio(text, voice_id):
+# 🌟 核心：语音生成函数（去除前缀 + 情绪控制 + Base64编码）
+def generate_audio_base64(text, voice_id):
+    clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
+    if not clean_text:
+        return None, 0
+    
+    rate = "+5%"
+    pitch = "+2Hz"
+    if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
+        rate = "+15%"
+        pitch = "+5Hz"
+    elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气"]):
+        rate = "-10%"
+        pitch = "-2Hz"
+    
     async def _generate():
-        communicate = edge_tts.Communicate(text, voice_id)
+        communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
         await communicate.save("temp_voice.mp3")
+    
     try:
         asyncio.run(_generate())
-        return "temp_voice.mp3"
-    except Exception:
-        return None
+        with open("temp_voice.mp3", "rb") as f:
+            audio_bytes = f.read()
+        audio_base64 = base64.b64encode(audio_bytes).decode()
+        duration = max(1, len(clean_text) // 3)
+        return audio_base64, duration
+    except Exception as e:
+        return None, 0
 
 # ================= 4. 页面与状态初始化 =================
 st.set_page_config(page_title="专属恋人", page_icon="💬", layout="centered")
@@ -98,7 +124,6 @@ st.title("💬 专属恋人 苑")
 
 # ================= 5. 主界面折叠面板：记忆与声音管理 =================
 with st.expander("🧠 点击展开：她的记忆与声音面板"):
-    # 声音选择区
     st.write("**🎙️ 她的声音设置**")
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
@@ -108,7 +133,6 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
     }
     
     current_voice = load_voice()
-    # 找到当前voice对应的中文名
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
     
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
@@ -122,13 +146,11 @@ with st.expander("🧠 点击展开：她的记忆与声音面板"):
     with col_v2:
         if st.button("试听这段声音"):
             with st.spinner("正在生成试听..."):
-                test_audio = generate_audio("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
-                if test_audio:
-                    st.audio(test_audio, format="audio/mp3", autoplay=True)
+                test_base64, _ = generate_audio_base64("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
+                if test_base64:
+                    st.markdown(f'<audio controls autoplay><source src="data:audio/mp3;base64,{test_base64}" type="audio/mp3"></audio>', unsafe_allow_html=True)
 
     st.write("---")
-    
-    # 记忆备份与恢复
     st.write("**📦 记忆备份与恢复**")
     col1, col2 = st.columns(2)
     with col1:
@@ -210,6 +232,7 @@ if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.messages[0]["content"] = current_profile + f"\n【当前现实时间】：{time_str}。请根据这个时间调整你的言行。\n【记忆提示】：请仔细阅读聊天记录，如果在聊天中用户透露了新的喜好，请自然地融入你的回复中。"
 
         try:
+            # 生成文字
             response = client.chat.completions.create(
                 model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50
             )
@@ -223,15 +246,28 @@ if prompt := st.chat_input("给 苑 发消息..."):
                 
             message_placeholder.markdown(full_response)
             
-            # 🌟 语音生成与播放
+            # 🌟 生成真实语音并画出微信语音条
             current_voice_id = load_voice()
-            audio_file = generate_audio(full_response, current_voice_id)
-            if audio_file:
-                st.audio(audio_file, format="audio/mp3", autoplay=True)
+            audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
+            
+            if audio_base64:
+                player_id = str(uuid.uuid4())[:8]
+                audio_html = f"""
+                <div style="display: flex; align-items: center; background-color: #95ec69; padding: 8px 15px; border-radius: 20px; width: fit-content; max-width: 80%; cursor: pointer; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);" 
+                     onclick="var a = document.getElementById('audio_{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
+                    <span style="font-size: 16px; margin-right: 8px;">🔊</span>
+                    <span style="font-size: 14px;">{duration}''</span>
+                    <audio id="audio_{player_id}" autoplay style="display:none;">
+                        <source src="data:audio/mp3;base64,{audio_base64}" type="audio/mp3">
+                    </audio>
+                </div>
+                """
+                st.markdown(audio_html, unsafe_allow_html=True)
             
             st.session_state.messages.append({"role": "assistant", "content": full_response})
             save_memory(st.session_state.messages)
 
+            # 自我学习逻辑
             if len(st.session_state.messages) % 8 == 0:
                 learn_prompt = "请阅读以上聊天记录，提取用户透露的新喜好、习惯或重要信息。用一句话补充到你的性格设定里（例如：用户喜欢吃辣）。只输出补充的那句话，不要输出其他废话。"
                 temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
