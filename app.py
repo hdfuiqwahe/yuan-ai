@@ -70,7 +70,6 @@ def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
-            # 剥离大文件：保存文件时丢弃 base64 数据，防止 json 过大卡死
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
@@ -105,8 +104,6 @@ def generate_audio_base64(text, voice_id):
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
-    
-    # 清理因剔除动作后留下的无用标点（如开头的省略号、多余的逗号）
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
     if not clean_text: return None, 0
@@ -148,7 +145,7 @@ st.title("💬 专属恋人 苑")
 with st.expander("🧠 点击展开：记忆、声音与头像面板"):
     st.write("**🎧 沉浸模式**")
     disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
-    st.caption("如果你要专心听语音，请开启此开关，否则每10秒的自动检查会打断播放。")
+    st.caption("如果你要专心听语音，请开启此开关。")
 
     st.write("---")
     st.write("**🖼️ 专属头像设置**")
@@ -168,7 +165,6 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
 
     st.write("---")
     st.write("**🎙️ 她的声音设置**")
-    # 🌟 已修复：替换成了真实存在的 晓萱 和 晓辰
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural",
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural",
@@ -186,7 +182,9 @@ with st.expander("🧠 点击展开：记忆、声音与头像面板"):
         if st.button("试听这段声音"):
             with st.spinner("正在生成试听..."):
                 test_b64, _ = generate_audio_base64("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
-                if test_b64: st.markdown(f'<audio controls autoplay><source src="data:audio/mp3;base64,{test_b64}" type="audio/mp3"></audio>', unsafe_allow_html=True)
+                if test_b64: 
+                    # 试听也用原生按钮
+                    st.markdown(f'<audio controls src="data:audio/mp3;base64,{test_b64}" style="height: 35px; margin-top: 10px;"></audio>', unsafe_allow_html=True)
     
     st.write("---")
     st.write("**📦 记忆备份与恢复**")
@@ -227,15 +225,11 @@ def run_chat():
                 st.markdown(msg["content"])
                 
                 if msg.get("audio"):
-                    player_id = f"history_audio_{i}"
+                    # 历史记录语音：绿底 + 原生控件（绝对能点）
                     audio_html = f"""
-                    <div style="display: flex; align-items: center; background-color: #95ec69; padding: 8px 15px; border-radius: 20px; width: fit-content; max-width: 80%; cursor: pointer; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);" 
-                         onclick="var a = document.getElementById('{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
+                    <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);">
                         <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <span style="font-size: 14px;">{msg.get("duration", 3)}''</span>
-                        <audio id="{player_id}" style="display:none;">
-                            <source src="data:audio/mp3;base64,{msg["audio"]}" type="audio/mp3">
-                        </audio>
+                        <audio controls preload="metadata" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none; border-radius: 15px;"></audio>
                     </div>
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
@@ -299,15 +293,11 @@ def run_chat():
                     new_msg["audio"] = audio_base64
                     new_msg["duration"] = duration
                     
-                    player_id = str(uuid.uuid4())[:8]
+                    # 实时新消息语音：绿底 + 原生控件
                     audio_html = f"""
-                    <div style="display: flex; align-items: center; background-color: #95ec69; padding: 8px 15px; border-radius: 20px; width: fit-content; max-width: 80%; cursor: pointer; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);" 
-                         onclick="var a = document.getElementById('{player_id}'); if(a.paused) {{ a.play(); }} else {{ a.pause(); }}">
+                    <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px; box-shadow: 0 1px 2px rgba(0,0,0,0.1);">
                         <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <span style="font-size: 14px;">{duration}''</span>
-                        <audio id="{player_id}" autoplay style="display:none;">
-                            <source src="data:audio/mp3;base64,{audio_base64}" type="audio/mp3">
-                        </audio>
+                        <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none; border-radius: 15px;"></audio>
                     </div>
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
