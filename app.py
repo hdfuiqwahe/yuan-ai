@@ -79,31 +79,40 @@ def save_voice(voice_id):
     with open(VOICE_FILE, "w", encoding="utf-8") as f:
         f.write(voice_id)
 
-# 🌟 核心：语音生成函数（终极过滤版）
+# 🌟 核心：语音生成函数（终极拟真魔法版）
 def generate_audio_base64(text, voice_id):
     # 1. 剔除【语音 5s】
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
-    # 2. 剔除括号里的动作 (叹气)
+    # 2. 剔除括号里的动作
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
-    # 3. 🌟 新增：剔除方括号里的文字表情 [委屈]、[抱抱]
+    # 3. 剔除方括号表情 [委屈]
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
-    # 4. 🌟 新增：剔除所有的 Emoji 符号（比如 🥺😡💕）
+    # 4. 剔除所有 Emoji
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     
-    # 5. 如果全句全是表情和动作，就不生成语音了
     if not clean_text:
         return None, 0
     
-    rate = "+5%"
-    pitch = "+2Hz"
+    # 🌟 5. 新增：真人标点替换魔法
+    # 把句号替换成省略号，制造真人的停顿感
+    clean_text = clean_text.replace("。", "……").replace(".", "……")
+    # 如果没有标点结尾，加上波浪号（尾音上扬或拖长）
+    if not clean_text.endswith(("~", "……", "！", "？", "!", "?")):
+        clean_text += "~"
+    
+    # 6. 情绪语速微调（降低幅度，不要太夸张，否则像在演戏）
+    rate = "+0%" # 默认正常语速
+    pitch = "+0Hz"
+    
     if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-        rate = "+15%"
-        pitch = "+5Hz"
-    elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气"]):
-        rate = "-10%"
-        pitch = "-2Hz"
+        rate = "+8%"  # 稍微快一点
+        pitch = "+3Hz" # 稍微尖一点，显得傲娇
+    elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
+        rate = "-8%"  # 慢一点
+        pitch = "-3Hz" # 低沉一点
     
     async def _generate():
+        # 传入微调后的语速和音调
         communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
         await communicate.save("temp_voice.mp3")
     
