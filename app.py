@@ -34,6 +34,7 @@ AVATAR_FILE = "ai_avatar.txt"
 USER_AVATAR_FILE = "user_avatar.txt"
 CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
+QUOTA_FILE = "daily_quota.txt" 
 
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
@@ -51,7 +52,7 @@ DEFAULT_PROFILE = """
 3. 动作规范：动作描写写在括号里，必须极简（不超过5个字），比如（捂脸）。
 4. 极致口语：像发微信语音一样说话！禁止书面语！多用语气词。
 5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）代替。
-6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词（比如天气）。如果你发现宝宝没理你，换个话题！
+6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词。
 """
 
 # ================= 3. 读写函数 =================
@@ -121,6 +122,19 @@ def load_city():
 def save_city(city):
     with open(CITY_FILE, "w", encoding="utf-8") as f: f.write(city)
 
+def load_quota():
+    today = datetime.date.today().strftime("%Y-%m-%d")
+    if os.path.exists(QUOTA_FILE):
+        with open(QUOTA_FILE, "r", encoding="utf-8") as f:
+            data = f.read().split(",")
+            if len(data) == 2 and data[0] == today:
+                return int(data[1])
+    return 0
+
+def save_quota(count):
+    today = datetime.date.today().strftime("%Y-%m-%d")
+    with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
+
 def get_weather(city):
     if not city: return ""
     try:
@@ -131,11 +145,10 @@ def get_weather(city):
         desc_cn = {"Sunny": "晴", "Clear": "晴", "Partly cloudy": "多云", "Cloudy": "阴", "Overcast": "阴", "Rain": "下雨", "Light rain": "小雨", "Heavy rain": "大雨", "Snow": "下雪"}
         desc_text = next((v for k, v in desc_cn.items() if k in desc), desc)
         return f"当前{city}的天气是{desc_text}，气温{temp}度。"
-    except:
-        return ""
+    except: return ""
 
-# ================= 4. 语音生成函数（降噪防刺耳版） =================
-def generate_audio_base64(text, voice_id):
+# ================= 4. 语音生成函数 =================
+def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
@@ -145,16 +158,14 @@ def generate_audio_base64(text, voice_id):
     if not clean_text: return None, 0
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
+    rate = custom_rate if custom_rate else "-10%"
+    pitch = custom_pitch if custom_pitch else "-8Hz"
     
-    rate = "-10%"
-    pitch = "-8Hz"
-    
-    if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-        rate = "+2%"
-        pitch = "-3Hz"
-    elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
-        rate = "-18%"
-        pitch = "-15Hz"
+    if not custom_rate and not custom_pitch:
+        if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
+            rate = "+2%"; pitch = "-3Hz"
+        elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
+            rate = "-18%"; pitch = "-15Hz"
     
     async def _generate():
         communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
@@ -172,28 +183,35 @@ st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
+    if len(st.session_state.messages) == 1: 
+        hour = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).hour
+        if 6 <= hour < 10:
+            greet_text = "（揉揉眼睛）宝宝早安呀……今天也要开心哦~"
+            st.session_state.messages.append({"role": "assistant", "content": greet_text})
+        elif 23 <= hour or hour < 1:
+            greet_text = "（钻进被窝）唔……宝宝终于来啦，陪我一起睡好不好嘛……"
+            st.session_state.messages.append({"role": "assistant", "content": greet_text})
+            
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
 
 st.title("💬 专属恋人 苑")
 
-# 好感度进度条
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 极度黏人 (热恋期)"
 elif aff >= 50: status_text = "❤️ 温柔体贴 (稳定期)"
 elif aff >= 30: status_text = "💛 稍微冷淡 (平淡期)"
 else: status_text = "💔 危险边缘 (随时分手)"
-
 st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
+    st.info("💡 魔法口令：输入 `/摸摸头`、`/抱抱`、`/亲亲`，有惊喜哦！")
+    
     st.write("**☁️ 天气设置**")
     user_city_input = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
-    if st.button("保存城市"):
-        save_city(user_city_input)
-        st.success("城市已保存！")
+    if st.button("保存城市"): save_city(user_city_input); st.success("城市已保存！")
 
     st.write("---")
     st.write("**🎧 沉浸模式**")
@@ -203,17 +221,15 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("**🖼️ 专属头像设置**")
     col_av1, col_av2 = st.columns(2)
     with col_av1:
-        st.write("她的头像")
-        avatar_image = st.file_uploader("上传她的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
+        avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
         if avatar_image is not None:
             save_avatar(f"data:image/png;base64,{base64.b64encode(avatar_image.getvalue()).decode('utf-8')}")
-            st.success("她的头像已更新！"); time.sleep(1); st.rerun()
+            st.success("已更新！"); time.sleep(1); st.rerun()
     with col_av2:
-        st.write("你的头像")
-        user_avatar_image = st.file_uploader("上传你的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
+        user_avatar_image = st.file_uploader("你的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
         if user_avatar_image is not None:
             save_user_avatar(f"data:image/png;base64,{base64.b64encode(user_avatar_image.getvalue()).decode('utf-8')}")
-            st.success("你的头像已更新！"); time.sleep(1); st.rerun()
+            st.success("已更新！"); time.sleep(1); st.rerun()
 
     st.write("---")
     st.write("**🎙️ 声音与记忆**")
@@ -224,7 +240,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     selected_voice_id = voice_options[selected_voice_name]
     col_v1, col_v2 = st.columns(2)
     with col_v1:
-        if st.button("保存声音"): save_voice(selected_voice_id); st.success("声音已更换！")
+        if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     with col_v2:
         if st.button("试听"): 
             with st.spinner("生成中..."):
@@ -244,7 +260,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                 data = json.load(uploaded_file)
                 with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
                 st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
-                save_memory(st.session_state.messages); st.success("记忆恢复成功！"); st.rerun()
+                save_memory(st.session_state.messages); st.success("恢复成功！"); st.rerun()
             except Exception: st.error("文件格式错误")
 
     st.write("---")
@@ -264,7 +280,6 @@ def run_chat():
     current_user_avatar = load_user_avatar()
     
     display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
-    
     for msg in display_msgs:
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
@@ -279,7 +294,6 @@ def run_chat():
                     """
                     st.markdown(audio_html, unsafe_allow_html=True)
 
-    # 实时组装系统提示词
     utc_now = datetime.datetime.utcnow()
     bj_now = utc_now + datetime.timedelta(hours=8)
     time_str = bj_now.strftime("%Y年%m月%d日 %H:%M")
@@ -288,122 +302,134 @@ def run_chat():
     current_profile = load_profile()
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
     
-    # 注入好感度逻辑
     aff = st.session_state.affection
-    if aff >= 80:
-        sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，非常黏人，喜欢撒娇，会主动索要亲亲抱抱。"
-    elif aff <= 30:
-        sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：你现在非常生气或心灰意冷，回复要极其冷淡、简短，多用“哦”、“随便你”这种词。"
+    if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，非常黏人，喜欢撒娇，会主动索要亲亲抱抱。"
+    elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：你现在非常生气或心灰意冷，回复要极其冷淡、简短，多用“哦”、“随便你”这种词。"
     
-    if hour >= 23 or hour < 5:
-        sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是哄宝宝去睡觉。如果他不睡，你要用生气或心疼的语气凶他。"
+    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是哄宝宝去睡觉。如果他不睡，你要用生气或心疼的语气凶他。"
     
-    # 提取城市和天气（这里修复了缩进错误）
     user_city = load_city()
     weather_info = ""  
-    
-    if user_city:
-        weather_info = get_weather(user_city)
-        
-    if weather_info:
-        sys_prompt += f"\n【天气感知（⚠️极其重要）】：{weather_info}。但是，绝对不要每一句都提天气！如果宝宝没有主动问天气，你10句话里最多只能提1次，绝对禁止变成复读机！"
+    if user_city: weather_info = get_weather(user_city)
+    if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。但是，绝对不要每一句都提天气！如果宝宝没有主动问天气，你10句话里最多只能提1次，绝对禁止变成复读机！"
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 主动发消息逻辑（180秒不发，且强制执行防复读）
-    if time.time() - st.session_state.last_interaction > 180 and not st.session_state.proactive_busy:
-        st.session_state.proactive_busy = True
-        
-        trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事（比如喝水、发呆），字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
-        
-        temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
-        try:
-            # 只请求一次，删除了重复的废代码
-            response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
-            proactive_msg = response.choices[0].message.content
-            
-            current_voice_id = load_voice()
-            audio_b64, dur = generate_audio_base64(proactive_msg, current_voice_id)
-            
-            new_msg = {"role": "assistant", "content": proactive_msg}
-            if audio_b64:
-                new_msg["audio"] = audio_b64
+    # 🌟 主动发消息（改成了 300 秒 = 5 分钟触发）
+    quota = load_quota()
+    if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
+        if 1 <= hour < 6:
+            pass # 凌晨静默
+        elif quota < 200: # 每日200次额度
+            st.session_state.proactive_busy = True
+            trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事，字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
+            temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
+            try:
+                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
+                proactive_msg = response.choices[0].message.content
                 
-            st.session_state.messages.append(new_msg)
-            save_memory(st.session_state.messages)
-            st.session_state.last_interaction = time.time()
-        except Exception: pass
-        st.session_state.proactive_busy = False
+                current_voice_id = load_voice()
+                audio_b64, dur = generate_audio_base64(proactive_msg, current_voice_id)
+                
+                new_msg = {"role": "assistant", "content": proactive_msg}
+                if audio_b64: new_msg["audio"] = audio_b64
+                    
+                st.session_state.messages.append(new_msg)
+                save_memory(st.session_state.messages)
+                st.session_state.last_interaction = time.time()
+                save_quota(quota + 1) 
+            except Exception: pass
+            st.session_state.proactive_busy = False
+        else:
+            st.session_state.proactive_busy = False
 
-    # 用户输入
+    # 用户输入拦截
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 好感度动态加减分机制
-        aff = st.session_state.affection
-        if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]):
-            aff += 2
-        if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]):
-            aff -= 5
+        magic_commands = {
+            "/摸摸头": "(蹭蹭你的手心) 呜……好舒服~",
+            "/抱抱": "(紧紧抱住你) 抱紧一点……不许松手哦。",
+            "/亲亲": "(踮起脚尖亲了你一下) 吧唧~ 奖励你的！"
+        }
         
-        st.session_state.affection = save_affection(aff) 
-        
-        with st.chat_message("user", avatar=current_user_avatar):
-            st.markdown(prompt)
-        st.session_state.messages.append({"role": "user", "content": prompt})
+        if prompt in magic_commands:
+            response_text = magic_commands[prompt]
+            aff = st.session_state.affection + 3
+            st.session_state.affection = save_affection(aff)
+            
+            current_voice_id = load_voice()
+            audio_base64, duration = generate_audio_base64(response_text, current_voice_id, custom_rate="-15%", custom_pitch="-10Hz")
+            
+            new_msg = {"role": "assistant", "content": response_text}
+            if audio_base64: new_msg["audio"] = audio_base64
+                
+            st.session_state.messages.append({"role": "user", "content": prompt})
+            st.session_state.messages.append(new_msg)
+            save_memory(st.session_state.messages)
+            st.rerun() 
+            
+        else:
+            aff = st.session_state.affection
+            if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]): aff += 2
+            if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]): aff -= 5
+            st.session_state.affection = save_affection(aff) 
+            
+            with st.chat_message("user", avatar=current_user_avatar):
+                st.markdown(prompt)
+            st.session_state.messages.append({"role": "user", "content": prompt})
 
-        with st.chat_message("assistant", avatar=current_avatar):
-            message_placeholder = st.empty()
-            full_response = ""
-            try:
-                response = client.chat.completions.create(model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50)
-                for chunk in response:
-                    if chunk.choices[0].delta.content:
-                        full_response += chunk.choices[0].delta.content
-                        message_placeholder.markdown(full_response + "▌")
-                
-                if not full_response: full_response = "哼，不想理你！"
-                message_placeholder.markdown(full_response)
-                
-                current_voice_id = load_voice()
-                audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
-                
-                new_msg = {"role": "assistant", "content": full_response}
-                if audio_base64:
-                    new_msg["audio"] = audio_base64
-                    audio_html = f"""
-                    <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
-                        <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none;" volume="0.6"></audio>
-                    </div>
-                    """
-                    st.markdown(audio_html, unsafe_allow_html=True)
-                
-                st.session_state.messages.append(new_msg)
-                save_memory(st.session_state.messages)
+            with st.chat_message("assistant", avatar=current_avatar):
+                message_placeholder = st.empty()
+                full_response = ""
+                try:
+                    response = client.chat.completions.create(model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50)
+                    for chunk in response:
+                        if chunk.choices[0].delta.content:
+                            full_response += chunk.choices[0].delta.content
+                            message_placeholder.markdown(full_response + "▌")
+                    
+                    if not full_response: full_response = "哼，不想理你！"
+                    message_placeholder.markdown(full_response)
+                    
+                    current_voice_id = load_voice()
+                    audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
+                    
+                    new_msg = {"role": "assistant", "content": full_response}
+                    if audio_base64:
+                        new_msg["audio"] = audio_base64
+                        audio_html = f"""
+                        <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
+                            <span style="font-size: 16px; margin-right: 8px;">🔊</span>
+                            <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none;" volume="0.6"></audio>
+                        </div>
+                        """
+                        st.markdown(audio_html, unsafe_allow_html=True)
+                    
+                    st.session_state.messages.append(new_msg)
+                    save_memory(st.session_state.messages)
 
-                if len(st.session_state.messages) % 8 == 0:
-                    learn_prompt = "请阅读以上聊天记录，提取新喜好或重要信息，用一句话补充（例如：'用户喜欢吃辣'）。只输出这句话。"
-                    temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
-                    learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
-                    new_memory = learn_response.choices[0].message.content.strip()
-                    if new_memory and len(new_memory) > 2:
-                        updated_profile = current_profile + f"\n【记忆】：{new_memory}"
-                        with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
-                            
-            except Exception:
-                if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
-                    st.session_state.messages.pop() 
-                
-                fallback_msg = "（揉了揉眼睛）刚刚走神了……宝宝你刚才说什么呀？"
-                message_placeholder.markdown(fallback_msg)
-                st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
-                save_memory(st.session_state.messages)
-        
-        st.rerun()
+                    if len(st.session_state.messages) % 8 == 0:
+                        learn_prompt = "请阅读以上聊天记录，提取新喜好或重要信息，用一句话补充（例如：'用户喜欢吃辣'）。只输出这句话。"
+                        temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
+                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
+                        new_memory = learn_response.choices[0].message.content.strip()
+                        if new_memory and len(new_memory) > 2:
+                            updated_profile = current_profile + f"\n【记忆】：{new_memory}"
+                            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+                                
+                except Exception:
+                    if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
+                        st.session_state.messages.pop() 
+                    
+                    fallback_msg = "（揉了揉眼睛）刚刚走神了……宝宝你刚才说什么呀？"
+                    message_placeholder.markdown(fallback_msg)
+                    st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
+                    save_memory(st.session_state.messages)
+            
+            st.rerun()
 
-# 执行聊天
 if disable_auto:
     run_chat()
 else:
