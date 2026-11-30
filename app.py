@@ -93,6 +93,8 @@ def save_affection(score):
 def load_voice():
     if os.path.exists(VOICE_FILE):
         with open(VOICE_FILE, "r", encoding="utf-8") as f: return f.read().strip()
+    # 如果旧的配置里存了失效的Xiaochen，默认替换为晓晓
+    if "Xiaochen" in load_voice(): return "zh-CN-XiaoxiaoNeural"
     return "zh-CN-XiaoxiaoNeural"
 
 def save_voice(voice_id):
@@ -233,11 +235,22 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎙️ 声音与记忆**")
-    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "甜妹软萌 (晓萱)": "zh-CN-XiaoxuanNeural", "成熟御姐 (晓辰)": "zh-CN-XiaochenNeural"}
+    # 🌟 修复：彻底替换为免费接口 100% 存在的 4 个音色
+    voice_options = {
+        "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
+        "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
+        "台湾温柔 (晓臻)": "zh-TW-HsiaoChenNeural", # 新御姐音
+        "东北直率 (晓北)": "zh-CN-liaoning-XiaobeiNeural" # 趣味互动音
+    }
     current_voice = load_voice()
+    # 容错处理：如果文件里存的还是旧的、失效的晓辰，默认指向晓晓
+    if current_voice not in voice_options.values():
+        current_voice = "zh-CN-XiaoxiaoNeural"
+        
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
     selected_voice_id = voice_options[selected_voice_name]
+    
     col_v1, col_v2 = st.columns(2)
     with col_v1:
         if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
@@ -315,12 +328,12 @@ def run_chat():
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 🌟 主动发消息（改成了 300 秒 = 5 分钟触发）
+    # 🌟 主动发消息（5分钟触发）
     quota = load_quota()
     if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
         if 1 <= hour < 6:
-            pass # 凌晨静默
-        elif quota < 200: # 每日200次额度
+            pass 
+        elif quota < 200: 
             st.session_state.proactive_busy = True
             trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事，字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
             temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
