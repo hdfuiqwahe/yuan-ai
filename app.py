@@ -11,7 +11,7 @@ import asyncio
 import base64
 import re
 import uuid
-import requests # 用于获取天气
+import requests 
 
 import nest_asyncio
 nest_asyncio.apply()
@@ -33,7 +33,7 @@ VOICE_FILE = "voice_config.txt"
 AVATAR_FILE = "ai_avatar.txt"
 USER_AVATAR_FILE = "user_avatar.txt"
 CITY_FILE = "user_city.txt"
-AFFECTION_FILE = "affection.txt" # 🌟 新增：好感度文件
+AFFECTION_FILE = "affection.txt"
 
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
@@ -51,6 +51,7 @@ DEFAULT_PROFILE = """
 3. 动作规范：动作描写写在括号里，必须极简（不超过5个字），比如（捂脸）。
 4. 极致口语：像发微信语音一样说话！禁止书面语！多用语气词。
 5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）代替。
+6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词（比如天气）。如果你发现宝宝没理你，换个话题！
 """
 
 # ================= 3. 读写函数 =================
@@ -84,7 +85,6 @@ def load_affection():
     return 50
 
 def save_affection(score):
-    # 限制在 0-100 之间
     score = max(0, min(100, score))
     with open(AFFECTION_FILE, "w", encoding="utf-8") as f: f.write(str(score))
     return score
@@ -134,7 +134,7 @@ def get_weather(city):
     except:
         return ""
 
-# ================= 4. 语音生成函数 =================
+# ================= 4. 语音生成函数（降噪防刺耳版） =================
 def generate_audio_base64(text, voice_id):
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
@@ -178,25 +178,21 @@ if "affection" not in st.session_state: st.session_state.affection = load_affect
 
 st.title("💬 专属恋人 苑")
 
-# 🌟 新增：好感度进度条显示
+# 好感度进度条
 aff = st.session_state.affection
-if aff >= 80:
-    status_text = "💖 极度黏人 (热恋期)"
-elif aff >= 50:
-    status_text = "❤️ 温柔体贴 (稳定期)"
-elif aff >= 30:
-    status_text = "💛 稍微冷淡 (平淡期)"
-else:
-    status_text = "💔 危险边缘 (随时分手)"
+if aff >= 80: status_text = "💖 极度黏人 (热恋期)"
+elif aff >= 50: status_text = "❤️ 温柔体贴 (稳定期)"
+elif aff >= 30: status_text = "💛 稍微冷淡 (平淡期)"
+else: status_text = "💔 危险边缘 (随时分手)"
 
 st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("**☁️ 天气设置**")
-    user_city = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
+    user_city_input = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
     if st.button("保存城市"):
-        save_city(user_city)
+        save_city(user_city_input)
         st.success("城市已保存！")
 
     st.write("---")
@@ -252,14 +248,14 @@ with st.expander("🧠 点击展开：面板与设置"):
             except Exception: st.error("文件格式错误")
 
     st.write("---")
-    current_profile = load_profile()
-    new_profile = st.text_area("当前人设 (修改后点击保存)", value=current_profile, height=200)
+    current_profile_text = load_profile()
+    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=200)
     if st.button("保存设定"):
-        with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile)
-        st.session_state.messages[0]["content"] = new_profile
+        with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
+        st.session_state.messages[0]["content"] = new_profile_text
         st.success("设定已保存！")
     if st.button("🧹 清空所有记忆（分手）"):
-        st.session_state.messages = [{"role": "system", "content": current_profile}]
+        st.session_state.messages = [{"role": "system", "content": current_profile_text}]
         save_memory([]); st.session_state.affection = 50; save_affection(50); st.rerun()
 
 # ================= 7. 聊天与智能感知核心 =================
@@ -292,7 +288,7 @@ def run_chat():
     current_profile = load_profile()
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
     
-    # 🌟 注入好感度逻辑
+    # 注入好感度逻辑
     aff = st.session_state.affection
     if aff >= 80:
         sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，非常黏人，喜欢撒娇，会主动索要亲亲抱抱。"
@@ -302,20 +298,27 @@ def run_chat():
     if hour >= 23 or hour < 5:
         sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是哄宝宝去睡觉。如果他不睡，你要用生气或心疼的语气凶他。"
     
+    # 提取城市和天气（这里修复了缩进错误）
     user_city = load_city()
+    weather_info = ""  
+    
     if user_city:
         weather_info = get_weather(user_city)
-        if weather_info:
-            sys_prompt += f"\n【天气感知】：{weather_info}。请在对话中自然地关心宝宝。"
+        
+    if weather_info:
+        sys_prompt += f"\n【天气感知（⚠️极其重要）】：{weather_info}。但是，绝对不要每一句都提天气！如果宝宝没有主动问天气，你10句话里最多只能提1次，绝对禁止变成复读机！"
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 主动发消息逻辑
-    if time.time() - st.session_state.last_interaction > 90 and not st.session_state.proactive_busy:
+    # 主动发消息逻辑（180秒不发，且强制执行防复读）
+    if time.time() - st.session_state.last_interaction > 180 and not st.session_state.proactive_busy:
         st.session_state.proactive_busy = True
-        trigger_prompt = f"【系统指令：请主动找宝宝聊一句。结合时间和天气。字数少于20字。】"
+        
+        trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事（比如喝水、发呆），字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
+        
         temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
         try:
+            # 只请求一次，删除了重复的废代码
             response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
             proactive_msg = response.choices[0].message.content
             
@@ -337,14 +340,14 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 🌟 核心：好感度动态加减分机制
+        # 好感度动态加减分机制
         aff = st.session_state.affection
         if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]):
             aff += 2
         if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]):
             aff -= 5
         
-        st.session_state.affection = save_affection(aff) # 实时更新并保存
+        st.session_state.affection = save_affection(aff) 
         
         with st.chat_message("user", avatar=current_user_avatar):
             st.markdown(prompt)
@@ -390,7 +393,6 @@ def run_chat():
                         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                             
             except Exception:
-                # 清除刚才可能产生的半截废数据，防止界面红框报错
                 if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                     st.session_state.messages.pop() 
                 
@@ -398,10 +400,10 @@ def run_chat():
                 message_placeholder.markdown(fallback_msg)
                 st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
                 save_memory(st.session_state.messages)
-        # 刷新页面以更新顶部进度条
+        
         st.rerun()
 
-# 执行聊天（将刷新频率改为 30 秒，极大缓解卡顿）
+# 执行聊天
 if disable_auto:
     run_chat()
 else:
