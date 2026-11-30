@@ -73,7 +73,7 @@ def save_memory(messages):
         if msg.get("role") != "system":
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
+        json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
 
 def load_voice():
     if os.path.exists(VOICE_FILE):
