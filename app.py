@@ -90,11 +90,14 @@ def save_affection(score):
     with open(AFFECTION_FILE, "w", encoding="utf-8") as f: f.write(str(score))
     return score
 
+# 🌟 修复无限递归的 Bug
 def load_voice():
     if os.path.exists(VOICE_FILE):
-        with open(VOICE_FILE, "r", encoding="utf-8") as f: return f.read().strip()
-    # 如果旧的配置里存了失效的Xiaochen，默认替换为晓晓
-    if "Xiaochen" in load_voice(): return "zh-CN-XiaoxiaoNeural"
+        with open(VOICE_FILE, "r", encoding="utf-8") as f: 
+            voice = f.read().strip()
+            # 容错：如果旧文件里存的是已失效的晓辰，就自动替换为晓晓
+            if "Xiaochen" in voice: return "zh-CN-XiaoxiaoNeural"
+            return voice
     return "zh-CN-XiaoxiaoNeural"
 
 def save_voice(voice_id):
@@ -239,8 +242,8 @@ with st.expander("🧠 点击展开：面板与设置"):
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
-        "台湾温柔 (晓臻)": "zh-TW-HsiaoChenNeural", # 新御姐音
-        "东北直率 (晓北)": "zh-CN-liaoning-XiaobeiNeural" # 趣味互动音
+        "台湾温柔 (晓臻)": "zh-TW-HsiaoChenNeural", 
+        "东北直率 (晓北)": "zh-CN-liaoning-XiaobeiNeural" 
     }
     current_voice = load_voice()
     # 容错处理：如果文件里存的还是旧的、失效的晓辰，默认指向晓晓
