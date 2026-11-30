@@ -390,9 +390,14 @@ def run_chat():
                         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                             
             except Exception:
-                fallback_msg = "（愣了一下）哎呀，突然没网了！再说一遍嘛~"
+                # 清除刚才可能产生的半截废数据，防止界面红框报错
+                if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
+                    st.session_state.messages.pop() 
+                
+                fallback_msg = "（揉了揉眼睛）刚刚走神了……宝宝你刚才说什么呀？"
                 message_placeholder.markdown(fallback_msg)
                 st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
+                save_memory(st.session_state.messages)
         # 刷新页面以更新顶部进度条
         st.rerun()
 
