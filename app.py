@@ -90,13 +90,12 @@ def save_affection(score):
     with open(AFFECTION_FILE, "w", encoding="utf-8") as f: f.write(str(score))
     return score
 
-# 🌟 修复无限递归的 Bug
 def load_voice():
     if os.path.exists(VOICE_FILE):
         with open(VOICE_FILE, "r", encoding="utf-8") as f: 
             voice = f.read().strip()
-            # 容错：如果旧文件里存的是已失效的晓辰，就自动替换为晓晓
-            if "Xiaochen" in voice: return "zh-CN-XiaoxiaoNeural"
+            if "Xiaochen" in voice or "HsiaoChen" in voice or "Xiaobei" in voice: 
+                return "zh-CN-XiaoxiaoNeural"
             return voice
     return "zh-CN-XiaoxiaoNeural"
 
@@ -163,6 +162,18 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     if not clean_text: return None, 0
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
+    
+    # 🌟 伪装音色参数覆盖逻辑
+    actual_voice = voice_id
+    if "_low" in voice_id:
+        actual_voice = voice_id.replace("_low", "")
+        custom_rate = "-15%"
+        custom_pitch = "-20Hz"
+    elif "_high" in voice_id:
+        actual_voice = voice_id.replace("_high", "")
+        custom_rate = "+5%"
+        custom_pitch = "+15Hz"
+        
     rate = custom_rate if custom_rate else "-10%"
     pitch = custom_pitch if custom_pitch else "-8Hz"
     
@@ -173,7 +184,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
             rate = "-18%"; pitch = "-15Hz"
     
     async def _generate():
-        communicate = edge_tts.Communicate(clean_text, voice_id, rate=rate, pitch=pitch)
+        communicate = edge_tts.Communicate(clean_text, actual_voice, rate=rate, pitch=pitch)
         await communicate.save("temp_voice.mp3")
     
     try:
@@ -238,15 +249,14 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎙️ 声音与记忆**")
-    # 🌟 修复：彻底替换为免费接口 100% 存在的 4 个音色
+    # 🌟 彻底用基础音色伪装，100% 能出声
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
-        "台湾温柔 (晓臻)": "zh-TW-HsiaoChenNeural", 
-        "东北直率 (晓北)": "zh-CN-liaoning-XiaobeiNeural" 
+        "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", 
+        "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high" 
     }
     current_voice = load_voice()
-    # 容错处理：如果文件里存的还是旧的、失效的晓辰，默认指向晓晓
     if current_voice not in voice_options.values():
         current_voice = "zh-CN-XiaoxiaoNeural"
         
