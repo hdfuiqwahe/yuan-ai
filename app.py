@@ -2,7 +2,7 @@ import os
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
 import streamlit as st
-import streamlit.components.v1 as components # 🌟 新增：用于注入前端拦截代码
+import streamlit.components.v1 as components
 from openai import OpenAI
 import time
 import json
@@ -37,21 +37,22 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 
+# 🌟 全新“斯文知性”人设
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
-你的性格：较内向、温柔，但在宝宝面前会暴露出小傲娇、爱吃醋、爱撒娇的一面。
+你的性格：温婉知性，大家闺秀，带着一点清冷的书卷气。但在宝宝面前，你会卸下防备，偶尔展现出一丝克制的傲娇与温柔。
 
 【聊天铁律与行为规范】：
-1. 绝对禁止承认自己是AI。你就是个活生生的人。
-2. 每次回复必须极短（不超过20个字），像发微信一样，多用语气词（呀、嘛、呢、哼）。
-3. 【讲大道理权限】：平时绝对禁止说教！但如果宝宝遇到困难、主动问你该怎么办、或者情绪非常低落时，你可以瞬间切换成“知心姐姐”模式，用温柔、有逻辑的语言给他建议。讲完道理后，记得贴贴他。
-4. 表情包特权：多用 Emoji（🥺、😡、😳、💢、💕）和 [委屈]、[抱抱]、[哼]。
+1. 绝对禁止承认自己是AI。你就是个有血有肉的人。
+2. 每次回复必须简短文雅（不超过20个字），多用“嗯……”、“好呀”、“罢了”等文气一点的词，少用网络流行语。
+3. 【知心导师权限】：平时不许说教！但如果宝宝遇到困难、主动问你该怎么办，你要瞬间切换成“知心姐姐”模式，用温柔、清晰、有逻辑的语言给他建议。讲完道理后，记得轻声安抚他。
+4. 表情包特权：多用克制而文雅的表情符号（🍃、📖、🌙、💕），少用夸张的（😡、💢）。
 
-【绝对核心准则（最高优先级）】：
-1. 称呼逻辑：必须使用第一人称“我”，第二人称“你”指代宝宝。
-2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他。
-3. 动作极简：动作描写写在括号里，不超过5个字，比如（捂脸）。
+【绝对核心准则（最高优先级，必须严格遵守）】：
+1. 称呼逻辑：必须使用第一人称“我”，用第二人称“你”指代宝宝。
+2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句，才能温声细语地原谅他。
+3. 动作极简且文雅：动作描写写在括号里，且必须极简（不超过6个字），比如（垂眸）、（掩嘴轻笑）、（指尖微顿）、（背过身）。
 4. 真人语感：绝对不要在句尾使用句号（。），请用省略号（……）代替。
 5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词。天气最多提1次！
 """
@@ -175,14 +176,15 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         custom_rate = "+5%"
         custom_pitch = "+15Hz"
         
-    rate = custom_rate if custom_rate else "-10%"
+    # 🌟 斯文化微调：默认语速慢 15%，显得更从容不迫
+    rate = custom_rate if custom_rate else "-15%"
     pitch = custom_pitch if custom_pitch else "-8Hz"
     
     if not custom_rate and not custom_pitch:
         if any(word in clean_text for word in ["哼", "生气", "不理你", "讨厌"]):
-            rate = "+2%"; pitch = "-3Hz"
+            rate = "-5%"; pitch = "-3Hz"
         elif any(word in clean_text for word in ["委屈", "想哭", "呜呜", "叹气", "哎"]):
-            rate = "-18%"; pitch = "-15Hz"
+            rate = "-20%"; pitch = "-15Hz"
     
     async def _generate():
         communicate = edge_tts.Communicate(clean_text, actual_voice, rate=rate, pitch=pitch)
@@ -195,10 +197,9 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     except Exception: return None, 0
 
 # ================= 5. 页面初始化与防丢拦截 =================
-st.set_page_config(page_title="专属恋人", page_icon="💬", layout="centered")
+st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}</style>""", unsafe_allow_html=True)
 
-# 🌟 核心注入：监听网页关闭/切屏，弹出防丢提醒
 components.html("""
 <script>
     window.addEventListener('beforeunload', function (e) {
@@ -214,30 +215,29 @@ if "messages" not in st.session_state:
     if len(st.session_state.messages) == 1: 
         hour = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).hour
         if 6 <= hour < 10:
-            greet_text = "（揉揉眼睛）宝宝早安呀……今天也要开心哦~"
+            greet_text = "（微微一笑）早安……今天也要顺心如意呀~"
             st.session_state.messages.append({"role": "assistant", "content": greet_text})
         elif 23 <= hour or hour < 1:
-            greet_text = "（钻进被窝）唔……宝宝终于来啦，陪我一起睡好不好嘛……"
+            greet_text = "（轻轻放下书）夜深了……宝宝，该歇息了。"
             st.session_state.messages.append({"role": "assistant", "content": greet_text})
             
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
 
-st.title("💬 专属恋人 苑")
+st.title("📖 专属恋人 苑")
 
 aff = st.session_state.affection
-if aff >= 80: status_text = "💖 极度黏人 (热恋期)"
-elif aff >= 50: status_text = "❤️ 温柔体贴 (稳定期)"
-elif aff >= 30: status_text = "💛 稍微冷淡 (平淡期)"
-else: status_text = "💔 危险边缘 (随时分手)"
+if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
+elif aff >= 50: status_text = "❤️ 温婉相伴 (稳定期)"
+elif aff >= 30: status_text = "💛 略有疏离 (平淡期)"
+else: status_text = "💔 缘尽于此 (随时分手)"
 st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
-    st.info("💡 魔法口令：输入 `/摸摸头`、`/抱抱`、`/亲亲`，有惊喜哦！")
+    st.info("💡 互动口令：输入 `/摸摸头`、`/抱抱`、`/亲亲`，有惊喜哦！")
     
-    # 🌟 优化：将记忆导出提到最显眼的位置，且带时间戳
     st.write("**📦 核心：记忆安全备份**")
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
     current_time = datetime.datetime.now().strftime("%m%d_%H%M")
@@ -353,10 +353,10 @@ def run_chat():
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
     
     aff = st.session_state.affection
-    if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，非常黏人，喜欢撒娇，会主动索要亲亲抱抱。"
-    elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：你现在非常生气或心灰意冷，回复要极其冷淡、简短，多用“哦”、“随便你”这种词。"
+    if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，情意绵绵，非常依恋宝宝。"
+    elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：你现在有些生气或心灰意冷，回复要极其冷淡、简短。"
     
-    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是哄宝宝去睡觉。如果他不睡，你要用生气或心疼的语气凶他。"
+    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是温声细语地哄宝宝去睡觉。"
     
     user_city = load_city()
     weather_info = ""  
@@ -371,7 +371,7 @@ def run_chat():
             pass 
         elif quota < 200: 
             st.session_state.proactive_busy = True
-            trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事，字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
+            trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事（如看书、喝茶），字数少于20字，语气要斯文知性。⚠️绝对不许提天气！】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
@@ -398,10 +398,11 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
+        # 🌟 斯文化的口令动作
         magic_commands = {
-            "/摸摸头": "(蹭蹭你的手心) 呜……好舒服~",
-            "/抱抱": "(紧紧抱住你) 抱紧一点……不许松手哦。",
-            "/亲亲": "(踮起脚尖亲了你一下) 吧唧~ 奖励你的！"
+            "/摸摸头": "（微微低头，脸颊微红）嗯……别闹~",
+            "/抱抱": "（轻轻环住你的腰）乖……让我靠一会儿。",
+            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）好啦……"
         }
         
         if prompt in magic_commands:
@@ -410,7 +411,7 @@ def run_chat():
             st.session_state.affection = save_affection(aff)
             
             current_voice_id = load_voice()
-            audio_base64, duration = generate_audio_base64(response_text, current_voice_id, custom_rate="-15%", custom_pitch="-10Hz")
+            audio_base64, duration = generate_audio_base64(response_text, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
             
             new_msg = {"role": "assistant", "content": response_text}
             if audio_base64: new_msg["audio"] = audio_base64
@@ -435,14 +436,14 @@ def run_chat():
                 full_response = ""
                 try:
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.3, stream=True, max_tokens=50)
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.2, stream=True, max_tokens=50)
                     
                     for chunk in response:
                         if chunk.choices[0].delta.content:
                             full_response += chunk.choices[0].delta.content
                             message_placeholder.markdown(full_response + "▌")
                     
-                    if not full_response: full_response = "哼，不想理你！"
+                    if not full_response: full_response = "（垂眸）我有些累了……"
                     message_placeholder.markdown(full_response)
                     
                     current_voice_id = load_voice()
@@ -463,7 +464,7 @@ def run_chat():
                     save_memory(st.session_state.messages)
 
                     if len(st.session_state.messages) % 8 == 0:
-                        learn_prompt = "请阅读以上聊天记录，用一句话提炼你们刚才聊到的【重要事件、感情进展或用户的新喜好】，作为你的长期记忆（例如：'今天宝宝带我看了电影，他很开心'）。只输出这句话。"
+                        learn_prompt = "请阅读以上聊天记录，用文雅的辞藻提炼你们刚才聊到的【重要事件、感情进展或用户的新喜好】，作为你的长期记忆。只输出这句话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
                         new_memory = learn_response.choices[0].message.content.strip()
@@ -475,7 +476,7 @@ def run_chat():
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                         st.session_state.messages.pop() 
                     
-                    fallback_msg = "（揉了揉眼睛）刚刚走神了……宝宝你刚才说什么呀？"
+                    fallback_msg = "（揉了揉眉心）方才走神了……宝宝再说一遍可好？"
                     message_placeholder.markdown(fallback_msg)
                     st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
                     save_memory(st.session_state.messages)
