@@ -27,9 +27,8 @@ if not API_KEY:
 
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 
-# 如果你配置了 GitHub 环境变量，就能开启自动云备份
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GITHUB_REPO = os.getenv("GITHUB_REPO", "") # 格式如: 用户名/仓库名
+GITHUB_REPO = os.getenv("GITHUB_REPO", "") 
 
 # ================= 2. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
@@ -41,7 +40,6 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 
-# 🌟 全新“斯文知性 + 分句连环”人设
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
@@ -84,7 +82,6 @@ def save_memory(messages):
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
     
-    # 🌟 触发自动云备份
     if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
         auto_cloud_backup(clean_messages)
 
@@ -105,9 +102,7 @@ def auto_cloud_backup(messages):
         requests.put(url, headers=headers, json=data)
     except: pass
 
-# 🌟 记忆自动压缩机制
 def auto_compress_memory(current_profile):
-    # 如果人设文件过大，触发压缩
     if len(current_profile) > 800: 
         compress_prompt = "请总结以下人设文件中的【长期记忆】部分，保留最重要的喜好和情感事件，压缩到3句话以内，并保留前面的性格设定。"
         try:
@@ -201,7 +196,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
-    clean_text = re.sub(r'\n', '，', clean_text) # 换行变逗号，避免语音断句奇怪
+    clean_text = re.sub(r'\n', '，', clean_text)
     
     if not clean_text: return None, 0
     
@@ -239,22 +234,36 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
 # ================= 5. 页面初始化与绝美UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
-# 🌟 注入浪漫星空/渐变壁纸与气泡颜色
+# 🌟 修复：使用最高优先级的 CSS 选择器，强制覆盖壁纸和气泡
 st.markdown("""
 <style>
-    /* 隐藏顶部菜单和页脚 */
+    /* 强制隐藏顶部菜单 */
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
     
-    /* 网页背景：绝美晚霞渐变 */
-    .stApp {
-        background: linear-gradient(135deg, #fdfbfb 0%, #ebedee 100%);
+    /* 1. 绝美星空渐变壁纸 (强行覆盖最外层容器) */
+    [data-testid="stAppViewContainer"] {
+        background: linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%) !important;
+        background-attachment: fixed !important;
     }
     
-    /* 聊天框气泡美化 */
-    .stChatMessage {
+    /* 2. 聊天消息气泡：半透明毛玻璃质感 */
+    [data-testid="stChatMessage"] {
+        background-color: rgba(255, 255, 255, 0.7) !important;
+        backdrop-filter: blur(10px) !important;
+        border-radius: 15px !important;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.1) !important;
+        border: 1px solid rgba(255, 255, 255, 0.5) !important;
+        margin-bottom: 10px !important;
+    }
+    
+    /* 3. 底部输入框美化：毛玻璃底座 */
+    [data-testid="stBottom"] > div {
+        background-color: transparent !important;
+    }
+    [data-testid="stChatInput"] {
         background-color: rgba(255, 255, 255, 0.8) !important;
-        border-radius: 15px;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+        border-radius: 20px !important;
+        border: 1px solid rgba(0,0,0,0.1) !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -308,7 +317,7 @@ with st.expander("🧠 点击展开：面板与设置"):
         type="primary"
     )
     if GITHUB_TOKEN and GITHUB_REPO:
-        st.caption("✅ GitHub 云端自动备份已开启 (每10条自动覆盖)")
+        st.caption("✅ GitHub 云端自动备份已开启")
     else:
         st.caption("⚠️ 未配置 GitHub，建议定期手动下载")
 
@@ -379,7 +388,7 @@ def run_chat():
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
-                st.markdown(msg["content"]) # 因为 AI 会输出带换行的消息，直接渲染即可实现“分句”
+                st.markdown(msg["content"])
                 if msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
@@ -515,7 +524,7 @@ def run_chat():
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
-                            updated_profile = auto_compress_memory(current_profile + f"\n【长期记忆】：{new_memory}") # 🌟 触发自动压缩
+                            updated_profile = auto_compress_memory(current_profile + f"\n【长期记忆】：{new_memory}") 
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                                 
                 except Exception:
