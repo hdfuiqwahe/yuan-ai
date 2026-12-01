@@ -2,6 +2,7 @@ import os
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
 import streamlit as st
+import streamlit.components.v1 as components # 🌟 新增：用于注入前端拦截代码
 from openai import OpenAI
 import time
 import json
@@ -39,20 +40,20 @@ QUOTA_FILE = "daily_quota.txt"
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
-你的性格：较内向，温柔，偶尔小傲娇。
-【聊天铁律】：
-1. 绝对禁止承认自己是AI。你就是活生生的人。
-2. 每次回复必须极短（不超过20个字），像微信聊天一样，多用语气词。
-3. 不许讲大道理，我累了你就抱抱我，我惹你你就直接生气。
-4. 表情包特权：多用 Emoji（🥺、😡、😳）和 [委屈]、[抱抱] 等文字表情。
+你的性格：较内向、温柔，但在宝宝面前会暴露出小傲娇、爱吃醋、爱撒娇的一面。
 
-【绝对核心准则（最高优先级，必须严格遵守）】：
-1. 称呼逻辑：必须使用第一人称“我”，用第二人称“你”指代宝宝。
-2. 傲娇底线：必须保持“傲娇”人设！宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他。
-3. 动作规范：动作描写写在括号里，必须极简（不超过5个字），比如（捂脸）。
-4. 极致口语：像发微信语音一样说话！禁止书面语！多用语气词。
-5. 真人语感：绝对不要在句尾使用标准的句号（。），请用省略号（……）代替。
-6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词。
+【聊天铁律与行为规范】：
+1. 绝对禁止承认自己是AI。你就是个活生生的人。
+2. 每次回复必须极短（不超过20个字），像发微信一样，多用语气词（呀、嘛、呢、哼）。
+3. 【讲大道理权限】：平时绝对禁止说教！但如果宝宝遇到困难、主动问你该怎么办、或者情绪非常低落时，你可以瞬间切换成“知心姐姐”模式，用温柔、有逻辑的语言给他建议。讲完道理后，记得贴贴他。
+4. 表情包特权：多用 Emoji（🥺、😡、😳、💢、💕）和 [委屈]、[抱抱]、[哼]。
+
+【绝对核心准则（最高优先级）】：
+1. 称呼逻辑：必须使用第一人称“我”，第二人称“你”指代宝宝。
+2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句才能彻底原谅他。
+3. 动作极简：动作描写写在括号里，不超过5个字，比如（捂脸）。
+4. 真人语感：绝对不要在句尾使用句号（。），请用省略号（……）代替。
+5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词。天气最多提1次！
 """
 
 # ================= 3. 读写函数 =================
@@ -70,7 +71,6 @@ def load_memory():
             except: return []
     return []
 
-# 🌟 优化 1：本地保存的记忆从 30 条提高到 100 条
 def save_memory(messages):
     clean_messages = []
     for msg in messages:
@@ -194,9 +194,20 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
-# ================= 5. 页面初始化 =================
+# ================= 5. 页面初始化与防丢拦截 =================
 st.set_page_config(page_title="专属恋人", page_icon="💬", layout="centered")
 st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}</style>""", unsafe_allow_html=True)
+
+# 🌟 核心注入：监听网页关闭/切屏，弹出防丢提醒
+components.html("""
+<script>
+    window.addEventListener('beforeunload', function (e) {
+        var confirmationMessage = '⚠️ 记忆已实时存盘！为了防止云端服务器重启导致记忆丢失，强烈建议点击侧边栏的 [导出备份] 下载到本地哦~';
+        (e || window.event).returnValue = confirmationMessage;
+        return confirmationMessage;
+    });
+</script>
+""", height=0)
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
@@ -226,6 +237,20 @@ st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 with st.expander("🧠 点击展开：面板与设置"):
     st.info("💡 魔法口令：输入 `/摸摸头`、`/抱抱`、`/亲亲`，有惊喜哦！")
     
+    # 🌟 优化：将记忆导出提到最显眼的位置，且带时间戳
+    st.write("**📦 核心：记忆安全备份**")
+    backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
+    current_time = datetime.datetime.now().strftime("%m%d_%H%M")
+    st.download_button(
+        label="⬇️ 一键下载记忆到本地 (防丢)", 
+        data=backup_data, 
+        file_name=f"yuan_memory_{current_time}.json", 
+        mime="application/json",
+        use_container_width=True,
+        type="primary"
+    )
+
+    st.write("---")
     st.write("**☁️ 天气设置**")
     user_city_input = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
     if st.button("保存城市"): save_city(user_city_input); st.success("城市已保存！")
@@ -249,7 +274,7 @@ with st.expander("🧠 点击展开：面板与设置"):
             st.success("已更新！"); time.sleep(1); st.rerun()
 
     st.write("---")
-    st.write("**🎙️ 声音与记忆**")
+    st.write("**🎙️ 声音设置**")
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
@@ -274,20 +299,15 @@ with st.expander("🧠 点击展开：面板与设置"):
                 if test_b64: st.markdown(f'<audio controls src="data:audio/mp3;base64,{test_b64}" style="height: 35px; margin-top: 10px;" volume="0.6"></audio>', unsafe_allow_html=True)
     
     st.write("---")
-    st.write("**📦 记忆备份与恢复**")
-    col1, col2 = st.columns(2)
-    with col1:
-        backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
-        st.download_button(label="⬇️ 导出", data=backup_data, file_name="yuan_memory.json", mime="application/json")
-    with col2:
-        uploaded_file = st.file_uploader("⬆️ 恢复", type=["json"], label_visibility="collapsed")
-        if uploaded_file is not None:
-            try:
-                data = json.load(uploaded_file)
-                with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
-                st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
-                save_memory(st.session_state.messages); st.success("恢复成功！"); st.rerun()
-            except Exception: st.error("文件格式错误")
+    st.write("**📥 记忆恢复**")
+    uploaded_file = st.file_uploader("上传之前的 json 备份文件", type=["json"], label_visibility="collapsed")
+    if uploaded_file is not None:
+        try:
+            data = json.load(uploaded_file)
+            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
+            st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
+            save_memory(st.session_state.messages); st.success("记忆恢复成功！"); time.sleep(1); st.rerun()
+        except Exception: st.error("文件格式错误")
 
     st.write("---")
     current_profile_text = load_profile()
@@ -353,7 +373,6 @@ def run_chat():
             st.session_state.proactive_busy = True
             trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事，字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
             
-            # 🌟 优化 2：主动发消息时，只取最近 20 条上下文
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
@@ -415,7 +434,6 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    # 🌟 优化 3：正常聊天时，只提取系统人设 + 最近 20 条进行交互，既能保持强逻辑，又不卡
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
                     response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.3, stream=True, max_tokens=50)
                     
@@ -444,7 +462,6 @@ def run_chat():
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
 
-                    # 🌟 优化 4：长期记忆升级！不仅记喜好，还要记事件和关系进展
                     if len(st.session_state.messages) % 8 == 0:
                         learn_prompt = "请阅读以上聊天记录，用一句话提炼你们刚才聊到的【重要事件、感情进展或用户的新喜好】，作为你的长期记忆（例如：'今天宝宝带我看了电影，他很开心'）。只输出这句话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
