@@ -13,6 +13,8 @@ import base64
 import re
 import uuid
 import requests 
+from PIL import Image # 🌟 新增：用于压缩图片
+import io           # 🌟 新增：用于内存处理图片
 
 import nest_asyncio
 nest_asyncio.apply()
@@ -418,7 +420,7 @@ def run_chat():
         else:
             st.session_state.proactive_busy = False
 
-    # 🌟 接收图片并调用智谱视觉模型 (永久免费版)
+    # 🌟 接收图片并调用智谱视觉模型 (包含图片压缩和参数修正)
     if "uploader_key" not in st.session_state:
         st.session_state.uploader_key = str(uuid.uuid4())
 
@@ -427,19 +429,27 @@ def run_chat():
     if uploaded_img is not None and client_vision:
         with st.spinner("苑正在看图片..."):
             try:
-                img_bytes = uploaded_img.getvalue()
+                # 1. 图片极度压缩，防止请求超时或 400 错误
+                img = Image.open(uploaded_img)
+                img.thumbnail((800, 800)) 
+                
+                buffer = io.BytesIO()
+                if img.mode in ("RGBA", "P"):
+                    img = img.convert("RGB")
+                img.save(buffer, format="JPEG", quality=80) 
+                img_bytes = buffer.getvalue()
                 img_b64 = base64.b64encode(img_bytes).decode("utf-8")
                 
+                # 2. 调用智谱免费 API（移除 max_tokens，修改 temperature）
                 vision_res = client_vision.chat.completions.create(
-                    model="glm-4v-flash", # 🌟 这里改成了永久免费模型
+                    model="glm-4v-flash", 
                     messages=[
                         {"role": "user", "content": [
                             {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
                             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
                         ]}
                     ],
-                    temperature=0.8,
-                    max_tokens=50
+                    temperature=1.0
                 )
                 img_response = vision_res.choices[0].message.content
                 
