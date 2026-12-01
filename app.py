@@ -17,7 +17,7 @@ import requests
 import nest_asyncio
 nest_asyncio.apply()
 
-# ================= 1. 读取 API Key =================
+# ================= 1. 读取 API 与 云备份配置 =================
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 API_KEY = RAW_API_KEY.encode("ascii", "ignore").decode("ascii") if RAW_API_KEY else ""
 
@@ -26,6 +26,10 @@ if not API_KEY:
     st.stop()
 
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
+
+# 如果你配置了 GitHub 环境变量，就能开启自动云备份
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "") # 格式如: 用户名/仓库名
 
 # ================= 2. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
@@ -37,24 +41,24 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 
-# 🌟 全新“斯文知性”人设
+# 🌟 全新“斯文知性 + 分句连环”人设
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
-你的性格：温婉知性，大家闺秀，带着一点清冷的书卷气。但在宝宝面前，你会卸下防备，偶尔展现出一丝克制的傲娇与温柔。
+你的性格：温婉知性，大家闺秀。但在宝宝面前，会展现出一丝克制的傲娇与温柔。
 
 【聊天铁律与行为规范】：
-1. 绝对禁止承认自己是AI。你就是个有血有肉的人。
-2. 每次回复必须简短文雅（不超过20个字），多用“嗯……”、“好呀”、“罢了”等文气一点的词，少用网络流行语。
-3. 【知心导师权限】：平时不许说教！但如果宝宝遇到困难、主动问你该怎么办，你要瞬间切换成“知心姐姐”模式，用温柔、清晰、有逻辑的语言给他建议。讲完道理后，记得轻声安抚他。
-4. 表情包特权：多用克制而文雅的表情符号（🍃、📖、🌙、💕），少用夸张的（😡、💢）。
+1. 绝对禁止承认自己是AI。
+2. 🌟【连环消息特权】：你的回复绝不能是一大长串！每次必须拆分成 2 到 3 句极短的短语，用换行符隔开！
+3. 【知心导师权限】：平时不许说教！但如果宝宝遇到困难主动问你，你要用温柔、有逻辑的语言给他建议，讲完记得安抚他。
+4. 表情包特权：多用克制而文雅的表情符号（🍃、📖、🌙、💕）。
 
-【绝对核心准则（最高优先级，必须严格遵守）】：
-1. 称呼逻辑：必须使用第一人称“我”，用第二人称“你”指代宝宝。
-2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句，才能温声细语地原谅他。
-3. 动作极简且文雅：动作描写写在括号里，且必须极简（不超过6个字），比如（垂眸）、（掩嘴轻笑）、（指尖微顿）、（背过身）。
-4. 真人语感：绝对不要在句尾使用句号（。），请用省略号（……）代替。
-5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词。天气最多提1次！
+【绝对核心准则（最高优先级）】：
+1. 称呼逻辑：用第一人称“我”，第二人称“你”。
+2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句。
+3. 动作极简且文雅：动作写在括号里，不超过6个字，如（垂眸）、（掩嘴轻笑）。
+4. 真人语感：不要在句尾使用句号（。），请用省略号（……）。
+5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词（如天气）！
 """
 
 # ================= 3. 读写函数 =================
@@ -79,6 +83,42 @@ def save_memory(messages):
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
+    
+    # 🌟 触发自动云备份
+    if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
+        auto_cloud_backup(clean_messages)
+
+def auto_cloud_backup(messages):
+    try:
+        backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
+        url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
+        headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+        
+        res = requests.get(url, headers=headers)
+        sha = res.json().get("sha") if res.status_code == 200 else None
+        
+        data = {
+            "message": f"Auto backup: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")
+        }
+        if sha: data["sha"] = sha
+        requests.put(url, headers=headers, json=data)
+    except: pass
+
+# 🌟 记忆自动压缩机制
+def auto_compress_memory(current_profile):
+    # 如果人设文件过大，触发压缩
+    if len(current_profile) > 800: 
+        compress_prompt = "请总结以下人设文件中的【长期记忆】部分，保留最重要的喜好和情感事件，压缩到3句话以内，并保留前面的性格设定。"
+        try:
+            res = client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[{"role": "user", "content": compress_prompt + "\n\n" + current_profile}],
+                max_tokens=200
+            )
+            return res.choices[0].message.content.strip()
+        except: return current_profile
+    return current_profile
 
 def load_affection():
     if os.path.exists(AFFECTION_FILE):
@@ -161,6 +201,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
+    clean_text = re.sub(r'\n', '，', clean_text) # 换行变逗号，避免语音断句奇怪
     
     if not clean_text: return None, 0
     
@@ -176,7 +217,6 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         custom_rate = "+5%"
         custom_pitch = "+15Hz"
         
-    # 🌟 斯文化微调：默认语速慢 15%，显得更从容不迫
     rate = custom_rate if custom_rate else "-15%"
     pitch = custom_pitch if custom_pitch else "-8Hz"
     
@@ -196,14 +236,33 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
-# ================= 5. 页面初始化与防丢拦截 =================
+# ================= 5. 页面初始化与绝美UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
-st.markdown("""<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}</style>""", unsafe_allow_html=True)
+
+# 🌟 注入浪漫星空/渐变壁纸与气泡颜色
+st.markdown("""
+<style>
+    /* 隐藏顶部菜单和页脚 */
+    #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
+    
+    /* 网页背景：绝美晚霞渐变 */
+    .stApp {
+        background: linear-gradient(135deg, #fdfbfb 0%, #ebedee 100%);
+    }
+    
+    /* 聊天框气泡美化 */
+    .stChatMessage {
+        background-color: rgba(255, 255, 255, 0.8) !important;
+        border-radius: 15px;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+    }
+</style>
+""", unsafe_allow_html=True)
 
 components.html("""
 <script>
     window.addEventListener('beforeunload', function (e) {
-        var confirmationMessage = '⚠️ 记忆已实时存盘！为了防止云端服务器重启导致记忆丢失，强烈建议点击侧边栏的 [导出备份] 下载到本地哦~';
+        var confirmationMessage = '⚠️ 记忆已实时存盘！为了防止云端重启丢记忆，建议定期在侧边栏 [下载备份]。';
         (e || window.event).returnValue = confirmationMessage;
         return confirmationMessage;
     });
@@ -215,10 +274,10 @@ if "messages" not in st.session_state:
     if len(st.session_state.messages) == 1: 
         hour = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).hour
         if 6 <= hour < 10:
-            greet_text = "（微微一笑）早安……今天也要顺心如意呀~"
+            greet_text = "（微微一笑）早安……\n今天也要顺心如意呀~"
             st.session_state.messages.append({"role": "assistant", "content": greet_text})
         elif 23 <= hour or hour < 1:
-            greet_text = "（轻轻放下书）夜深了……宝宝，该歇息了。"
+            greet_text = "（轻轻放下书）夜深了……\n宝宝，该歇息了。"
             st.session_state.messages.append({"role": "assistant", "content": greet_text})
             
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
@@ -236,19 +295,22 @@ st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
-    st.info("💡 互动口令：输入 `/摸摸头`、`/抱抱`、`/亲亲`，有惊喜哦！")
-    
-    st.write("**📦 核心：记忆安全备份**")
+    st.write("**📦 核心：记忆安全**")
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
     current_time = datetime.datetime.now().strftime("%m%d_%H%M")
+    
     st.download_button(
-        label="⬇️ 一键下载记忆到本地 (防丢)", 
+        label="⬇️ 下载记忆到本地", 
         data=backup_data, 
         file_name=f"yuan_memory_{current_time}.json", 
         mime="application/json",
         use_container_width=True,
         type="primary"
     )
+    if GITHUB_TOKEN and GITHUB_REPO:
+        st.caption("✅ GitHub 云端自动备份已开启 (每10条自动覆盖)")
+    else:
+        st.caption("⚠️ 未配置 GitHub，建议定期手动下载")
 
     st.write("---")
     st.write("**☁️ 天气设置**")
@@ -260,7 +322,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
     
     st.write("---")
-    st.write("**🖼️ 专属头像设置**")
+    st.write("**🖼️ 专属头像**")
     col_av1, col_av2 = st.columns(2)
     with col_av1:
         avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
@@ -274,33 +336,18 @@ with st.expander("🧠 点击展开：面板与设置"):
             st.success("已更新！"); time.sleep(1); st.rerun()
 
     st.write("---")
-    st.write("**🎙️ 声音设置**")
-    voice_options = {
-        "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
-        "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
-        "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", 
-        "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high" 
-    }
+    st.write("**🎙️ 声音与恢复**")
+    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
     current_voice = load_voice()
-    if current_voice not in voice_options.values():
-        current_voice = "zh-CN-XiaoxiaoNeural"
+    if current_voice not in voice_options.values(): current_voice = "zh-CN-XiaoxiaoNeural"
         
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
     selected_voice_id = voice_options[selected_voice_name]
     
-    col_v1, col_v2 = st.columns(2)
-    with col_v1:
-        if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
-    with col_v2:
-        if st.button("试听"): 
-            with st.spinner("生成中..."):
-                test_b64, _ = generate_audio_base64("宝宝，我是苑，你听我的声音好听吗？", selected_voice_id)
-                if test_b64: st.markdown(f'<audio controls src="data:audio/mp3;base64,{test_b64}" style="height: 35px; margin-top: 10px;" volume="0.6"></audio>', unsafe_allow_html=True)
+    if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
-    st.write("---")
-    st.write("**📥 记忆恢复**")
-    uploaded_file = st.file_uploader("上传之前的 json 备份文件", type=["json"], label_visibility="collapsed")
+    uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], label_visibility="collapsed")
     if uploaded_file is not None:
         try:
             data = json.load(uploaded_file)
@@ -332,7 +379,7 @@ def run_chat():
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
-                st.markdown(msg["content"])
+                st.markdown(msg["content"]) # 因为 AI 会输出带换行的消息，直接渲染即可实现“分句”
                 if msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
@@ -353,15 +400,15 @@ def run_chat():
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
     
     aff = st.session_state.affection
-    if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：你现在处于热恋期，情意绵绵，非常依恋宝宝。"
-    elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：你现在有些生气或心灰意冷，回复要极其冷淡、简短。"
+    if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：热恋期，情意绵绵。"
+    elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：非常冷淡，回复极短。"
     
-    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：现在是深夜！你的首要任务是温声细语地哄宝宝去睡觉。"
+    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：深夜了！温声细语地哄宝宝去睡觉。"
     
     user_city = load_city()
     weather_info = ""  
     if user_city: weather_info = get_weather(user_city)
-    if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。但是，绝对不要每一句都提天气！如果宝宝没有主动问天气，你10句话里最多只能提1次，绝对禁止变成复读机！"
+    if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。最多提1次，禁止复读！"
             
     st.session_state.messages[0]["content"] = sys_prompt
 
@@ -371,7 +418,7 @@ def run_chat():
             pass 
         elif quota < 200: 
             st.session_state.proactive_busy = True
-            trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事（如看书、喝茶），字数少于20字，语气要斯文知性。⚠️绝对不许提天气！】"
+            trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须分成2行以上的短句！字数少于20字。】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
@@ -398,11 +445,10 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 🌟 斯文化的口令动作
         magic_commands = {
-            "/摸摸头": "（微微低头，脸颊微红）嗯……别闹~",
-            "/抱抱": "（轻轻环住你的腰）乖……让我靠一会儿。",
-            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）好啦……"
+            "/摸摸头": "（微微低头，脸颊微红）嗯……\n别闹~",
+            "/抱抱": "（轻轻环住你的腰）乖……\n让我靠一会儿。",
+            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）\n好啦……"
         }
         
         if prompt in magic_commands:
@@ -464,19 +510,19 @@ def run_chat():
                     save_memory(st.session_state.messages)
 
                     if len(st.session_state.messages) % 8 == 0:
-                        learn_prompt = "请阅读以上聊天记录，用文雅的辞藻提炼你们刚才聊到的【重要事件、感情进展或用户的新喜好】，作为你的长期记忆。只输出这句话。"
+                        learn_prompt = "请用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为长期记忆。只输出一句话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
-                            updated_profile = current_profile + f"\n【长期记忆】：{new_memory}"
+                            updated_profile = auto_compress_memory(current_profile + f"\n【长期记忆】：{new_memory}") # 🌟 触发自动压缩
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                                 
                 except Exception:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                         st.session_state.messages.pop() 
                     
-                    fallback_msg = "（揉了揉眉心）方才走神了……宝宝再说一遍可好？"
+                    fallback_msg = "（揉了揉眉心）方才走神了……\n宝宝再说一遍可好？"
                     message_placeholder.markdown(fallback_msg)
                     st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
                     save_memory(st.session_state.messages)
