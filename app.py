@@ -21,11 +21,15 @@ nest_asyncio.apply()
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 API_KEY = RAW_API_KEY.encode("ascii", "ignore").decode("ascii") if RAW_API_KEY else ""
 
+ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "") # 智谱视觉模型 Key
+
 if not API_KEY:
-    st.error("⚠️ 找不到 API Key，请检查云平台的 Secrets 设置。")
+    st.error("⚠️ 找不到 DeepSeek API Key，请检查云平台的 Secrets 设置。")
     st.stop()
 
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
+# 如果配置了智谱 Key，则初始化视觉客户端
+client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn/api/paas/v4/") if ZHIPU_API_KEY else None
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GITHUB_REPO = os.getenv("GITHUB_REPO", "") 
@@ -90,25 +94,19 @@ def auto_cloud_backup(messages):
         backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
-        
         res = requests.get(url, headers=headers)
         sha = res.json().get("sha") if res.status_code == 200 else None
-        
-        data = {
-            "message": f"Auto backup: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-            "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")
-        }
+        data = {"message": "Auto backup", "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")}
         if sha: data["sha"] = sha
         requests.put(url, headers=headers, json=data)
     except: pass
 
 def auto_compress_memory(current_profile):
     if len(current_profile) > 800: 
-        compress_prompt = "请总结以下人设文件中的【长期记忆】部分，保留最重要的喜好和情感事件，压缩到3句话以内，并保留前面的性格设定。"
         try:
             res = client.chat.completions.create(
                 model="deepseek-chat",
-                messages=[{"role": "user", "content": compress_prompt + "\n\n" + current_profile}],
+                messages=[{"role": "user", "content": "请总结以下人设文件中的【长期记忆】部分，保留最重要的喜好，压缩到3句话以内。\n\n" + current_profile}],
                 max_tokens=200
             )
             return res.choices[0].message.content.strip()
@@ -131,8 +129,7 @@ def load_voice():
     if os.path.exists(VOICE_FILE):
         with open(VOICE_FILE, "r", encoding="utf-8") as f: 
             voice = f.read().strip()
-            if "Xiaochen" in voice or "HsiaoChen" in voice or "Xiaobei" in voice: 
-                return "zh-CN-XiaoxiaoNeural"
+            if "Xiaochen" in voice or "HsiaoChen" in voice or "Xiaobei" in voice: return "zh-CN-XiaoxiaoNeural"
             return voice
     return "zh-CN-XiaoxiaoNeural"
 
@@ -168,8 +165,7 @@ def load_quota():
     if os.path.exists(QUOTA_FILE):
         with open(QUOTA_FILE, "r", encoding="utf-8") as f:
             data = f.read().split(",")
-            if len(data) == 2 and data[0] == today:
-                return int(data[1])
+            if len(data) == 2 and data[0] == today: return int(data[1])
     return 0
 
 def save_quota(count):
@@ -230,10 +226,9 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
-# ================= 5. 页面初始化与绝美UI注入 =================
+# ================= 5. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
-# 🌟 强制锁定星空背景和毛玻璃效果
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
@@ -271,11 +266,9 @@ if "messages" not in st.session_state:
     if len(st.session_state.messages) == 1: 
         hour = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).hour
         if 6 <= hour < 10:
-            greet_text = "（微微一笑）早安……\n今天也要顺心如意呀~"
-            st.session_state.messages.append({"role": "assistant", "content": greet_text})
+            st.session_state.messages.append({"role": "assistant", "content": "（微微一笑）早安……\n今天也要顺心如意呀~"})
         elif 23 <= hour or hour < 1:
-            greet_text = "（轻轻放下书）夜深了……\n宝宝，该歇息了。"
-            st.session_state.messages.append({"role": "assistant", "content": greet_text})
+            st.session_state.messages.append({"role": "assistant", "content": "（轻轻放下书）夜深了……\n宝宝，该歇息了。"})
             
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
@@ -295,15 +288,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("**📦 核心：记忆安全**")
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
     current_time = datetime.datetime.now().strftime("%m%d_%H%M")
-    
-    st.download_button(
-        label="⬇️ 下载记忆到本地", 
-        data=backup_data, 
-        file_name=f"yuan_memory_{current_time}.json", 
-        mime="application/json",
-        use_container_width=True,
-        type="primary"
-    )
+    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True, type="primary")
     
     st.write("---")
     st.write("**☁️ 天气设置**")
@@ -333,11 +318,9 @@ with st.expander("🧠 点击展开：面板与设置"):
     voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
     current_voice = load_voice()
     if current_voice not in voice_options.values(): current_voice = "zh-CN-XiaoxiaoNeural"
-        
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
     selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
     selected_voice_id = voice_options[selected_voice_name]
-    
     if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
     uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], label_visibility="collapsed")
@@ -419,16 +402,12 @@ def run_chat():
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
                 
-                # 拆分主动消息
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
-                
                 for chunk in chunks:
                     current_voice_id = load_voice()
                     audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
-                    
                     new_msg = {"role": "assistant", "content": chunk}
                     if audio_b64: new_msg["audio"] = audio_b64
-                        
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
                     
@@ -438,6 +417,49 @@ def run_chat():
             st.session_state.proactive_busy = False
         else:
             st.session_state.proactive_busy = False
+
+    # 🌟 接收图片并调用智谱视觉模型 (永久免费版)
+    if "uploader_key" not in st.session_state:
+        st.session_state.uploader_key = str(uuid.uuid4())
+
+    uploaded_img = st.file_uploader("发送一张图片给她看看...", type=["jpg", "jpeg", "png"], key=st.session_state.uploader_key)
+    
+    if uploaded_img is not None and client_vision:
+        with st.spinner("苑正在看图片..."):
+            try:
+                img_bytes = uploaded_img.getvalue()
+                img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+                
+                vision_res = client_vision.chat.completions.create(
+                    model="glm-4v-flash", # 🌟 这里改成了永久免费模型
+                    messages=[
+                        {"role": "user", "content": [
+                            {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                        ]}
+                    ],
+                    temperature=0.8,
+                    max_tokens=50
+                )
+                img_response = vision_res.choices[0].message.content
+                
+                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）"})
+                
+                chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
+                if len(chunks) == 1: chunks = [img_response]
+                
+                for chunk in chunks:
+                    current_voice_id = load_voice()
+                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
+                    new_msg = {"role": "assistant", "content": chunk}
+                    if audio_b64: new_msg["audio"] = audio_b64
+                    st.session_state.messages.append(new_msg)
+                
+                save_memory(st.session_state.messages)
+                st.session_state.uploader_key = str(uuid.uuid4()) 
+                st.rerun()
+            except Exception as e:
+                st.error(f"视觉模型报错：{e}")
 
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
@@ -458,14 +480,11 @@ def run_chat():
             for chunk in chunks:
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
-                
                 new_msg = {"role": "assistant", "content": chunk}
                 if audio_base64: new_msg["audio"] = audio_base64
-                    
                 st.session_state.messages.append({"role": "user", "content": prompt})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
-                
             st.rerun() 
             
         else:
@@ -492,18 +511,13 @@ def run_chat():
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
-                    # 🌟 核心：智能分句逻辑（如果没竖线，就按逗号句号切）
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
                     if len(chunks) == 1:
-                        # 如果只有一整段，尝试按标点切成3句
                         chunks = [c.strip() for c in re.split(r'(?<=[，。？！,.?!])', full_response) if c.strip()]
-                        if len(chunks) > 3:
-                            chunks = chunks[:3] # 最多切3句，防止刷屏
+                        if len(chunks) > 3: chunks = chunks[:3] 
                     
-                    # 清空占位符
                     message_placeholder.empty()
                     
-                    # 渲染第一条气泡
                     with st.chat_message("assistant", avatar=current_avatar):
                         st.markdown(chunks[0])
                         current_voice_id = load_voice()
@@ -519,7 +533,6 @@ def run_chat():
                     
                     st.session_state.messages.append({"role": "assistant", "content": chunks[0], "audio": audio_base64})
 
-                    # 如果有多句，依次追加（不使用 sleep，直接快速抛出）
                     for chunk in chunks[1:]:
                         current_voice_id = load_voice()
                         audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
@@ -539,7 +552,6 @@ def run_chat():
                 except Exception:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                         st.session_state.messages.pop() 
-                    
                     fallback_msg = "（揉了揉眉心）方才走神了……"
                     message_placeholder.markdown(fallback_msg)
                     st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
