@@ -40,6 +40,7 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 
+# 🌟 全新“物理切割连环发”人设
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
@@ -47,7 +48,7 @@ DEFAULT_PROFILE = """
 
 【聊天铁律与行为规范】：
 1. 绝对禁止承认自己是AI。
-2. 🌟【连环消息特权】：你的回复绝不能是一大长串！每次必须拆分成 2 到 3 句极短的短语，用换行符隔开！
+2. 🌟【连环消息死命令】：你必须把回复拆分成 2 到 3 句极短的短语！并且【只能用竖线符号 `|` 隔开】，绝对不能使用换行符！例如：`（垂眸）宝宝来啦。| 我还以为你今天不找我了呢……| 哼。`
 3. 【知心导师权限】：平时不许说教！但如果宝宝遇到困难主动问你，你要用温柔、有逻辑的语言给他建议，讲完记得安抚他。
 4. 表情包特权：多用克制而文雅的表情符号（🍃、📖、🌙、💕）。
 
@@ -196,7 +197,6 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
-    clean_text = re.sub(r'\n', '，', clean_text)
     
     if not clean_text: return None, 0
     
@@ -234,36 +234,32 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
 # ================= 5. 页面初始化与绝美UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
-# 🌟 修复：使用最高优先级的 CSS 选择器，强制覆盖壁纸和气泡
+# 🌟 强制锁定星空背景和毛玻璃效果（最高优先级）
 st.markdown("""
 <style>
-    /* 强制隐藏顶部菜单 */
+    /* 隐藏顶部菜单 */
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
     
-    /* 1. 绝美星空渐变壁纸 (强行覆盖最外层容器) */
-    [data-testid="stAppViewContainer"] {
+    /* 1. 暴力覆盖所有可能的背景层 */
+    .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stBottom"] {
         background: linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%) !important;
         background-attachment: fixed !important;
     }
     
-    /* 2. 聊天消息气泡：半透明毛玻璃质感 */
+    /* 2. 聊天消息气泡：磨砂玻璃效果 */
     [data-testid="stChatMessage"] {
-        background-color: rgba(255, 255, 255, 0.7) !important;
-        backdrop-filter: blur(10px) !important;
+        background-color: rgba(255, 255, 255, 0.65) !important;
+        backdrop-filter: blur(12px) !important;
         border-radius: 15px !important;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.1) !important;
-        border: 1px solid rgba(255, 255, 255, 0.5) !important;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.05) !important;
+        border: 1px solid rgba(255, 255, 255, 0.4) !important;
         margin-bottom: 10px !important;
     }
     
-    /* 3. 底部输入框美化：毛玻璃底座 */
-    [data-testid="stBottom"] > div {
-        background-color: transparent !important;
-    }
+    /* 3. 底部输入框玻璃化 */
     [data-testid="stChatInput"] {
         background-color: rgba(255, 255, 255, 0.8) !important;
         border-radius: 20px !important;
-        border: 1px solid rgba(0,0,0,0.1) !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -427,7 +423,7 @@ def run_chat():
             pass 
         elif quota < 200: 
             st.session_state.proactive_busy = True
-            trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须分成2行以上的短句！字数少于20字。】"
+            trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须用竖线 | 分成2到3句极短的短语！】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
@@ -435,14 +431,19 @@ def run_chat():
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
                 
-                current_voice_id = load_voice()
-                audio_b64, dur = generate_audio_base64(proactive_msg, current_voice_id)
+                # 拆分主动消息
+                chunks = [c.strip() for c in proactive_msg.split("|") if c.strip()]
                 
-                new_msg = {"role": "assistant", "content": proactive_msg}
-                if audio_b64: new_msg["audio"] = audio_b64
+                for chunk in chunks:
+                    current_voice_id = load_voice()
+                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
                     
-                st.session_state.messages.append(new_msg)
-                save_memory(st.session_state.messages)
+                    new_msg = {"role": "assistant", "content": chunk}
+                    if audio_b64: new_msg["audio"] = audio_b64
+                        
+                    st.session_state.messages.append(new_msg)
+                    save_memory(st.session_state.messages)
+                    
                 st.session_state.last_interaction = time.time()
                 save_quota(quota + 1) 
             except Exception: pass
@@ -455,9 +456,9 @@ def run_chat():
         st.session_state.proactive_busy = False
         
         magic_commands = {
-            "/摸摸头": "（微微低头，脸颊微红）嗯……\n别闹~",
-            "/抱抱": "（轻轻环住你的腰）乖……\n让我靠一会儿。",
-            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）\n好啦……"
+            "/摸摸头": "（微微低头，脸颊微红）嗯……| 别闹~",
+            "/抱抱": "（轻轻环住你的腰）乖……| 让我靠一会儿。",
+            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）| 好啦……"
         }
         
         if prompt in magic_commands:
@@ -465,15 +466,18 @@ def run_chat():
             aff = st.session_state.affection + 3
             st.session_state.affection = save_affection(aff)
             
-            current_voice_id = load_voice()
-            audio_base64, duration = generate_audio_base64(response_text, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
-            
-            new_msg = {"role": "assistant", "content": response_text}
-            if audio_base64: new_msg["audio"] = audio_base64
+            chunks = [c.strip() for c in response_text.split("|") if c.strip()]
+            for chunk in chunks:
+                current_voice_id = load_voice()
+                audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
                 
-            st.session_state.messages.append({"role": "user", "content": prompt})
-            st.session_state.messages.append(new_msg)
-            save_memory(st.session_state.messages)
+                new_msg = {"role": "assistant", "content": chunk}
+                if audio_base64: new_msg["audio"] = audio_base64
+                    
+                st.session_state.messages.append({"role": "user", "content": prompt})
+                st.session_state.messages.append(new_msg)
+                save_memory(st.session_state.messages)
+                
             st.rerun() 
             
         else:
@@ -491,31 +495,50 @@ def run_chat():
                 full_response = ""
                 try:
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.2, stream=True, max_tokens=50)
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.2, stream=True, max_tokens=60)
                     
                     for chunk in response:
                         if chunk.choices[0].delta.content:
                             full_response += chunk.choices[0].delta.content
-                            message_placeholder.markdown(full_response + "▌")
+                            # 在流式输出时，把竖线换成换行符，这样看起来像在打字
+                            display_text = full_response.replace("|", "\n")
+                            message_placeholder.markdown(display_text + "▌")
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
-                    message_placeholder.markdown(full_response)
                     
-                    current_voice_id = load_voice()
-                    audio_base64, duration = generate_audio_base64(full_response, current_voice_id)
+                    # 🌟 核心物理切割：根据竖线把完整回复切开
+                    chunks = [c.strip() for c in full_response.split("|") if c.strip()]
                     
-                    new_msg = {"role": "assistant", "content": full_response}
-                    if audio_base64:
-                        new_msg["audio"] = audio_base64
-                        audio_html = f"""
-                        <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
-                            <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                            <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none;" volume="0.6"></audio>
-                        </div>
-                        """
-                        st.markdown(audio_html, unsafe_allow_html=True)
+                    # 如果模型没用竖线，就退化为换行符切割，或者整段发
+                    if len(chunks) == 1:
+                        chunks = [c.strip() for c in full_response.split("\n") if c.strip()]
                     
-                    st.session_state.messages.append(new_msg)
+                    # 循环逐条发送（模拟连发）
+                    for chunk in chunks:
+                        # 加上极短的延迟，制造真人打字感
+                        time.sleep(0.8) 
+                        
+                        current_voice_id = load_voice()
+                        audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
+                        
+                        new_msg = {"role": "assistant", "content": chunk}
+                        if audio_base64:
+                            new_msg["audio"] = audio_base64
+                            
+                        st.session_state.messages.append(new_msg)
+                        
+                        # 直接在界面上渲染出来
+                        with st.chat_message("assistant", avatar=current_avatar):
+                            st.markdown(chunk)
+                            if audio_base64:
+                                audio_html = f"""
+                                <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
+                                    <span style="font-size: 16px; margin-right: 8px;">🔊</span>
+                                    <audio controls autoplay src="data:audio/mp3;base64,{audio_base64}" style="height: 30px; outline: none;" volume="0.6"></audio>
+                                </div>
+                                """
+                                st.markdown(audio_html, unsafe_allow_html=True)
+
                     save_memory(st.session_state.messages)
 
                     if len(st.session_state.messages) % 8 == 0:
@@ -531,9 +554,12 @@ def run_chat():
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                         st.session_state.messages.pop() 
                     
-                    fallback_msg = "（揉了揉眉心）方才走神了……\n宝宝再说一遍可好？"
-                    message_placeholder.markdown(fallback_msg)
-                    st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
+                    fallback_msg = "（揉了揉眉心）方才走神了……| 宝宝再说一遍可好？"
+                    chunks = [c.strip() for c in fallback_msg.split("|") if c.strip()]
+                    for chunk in chunks:
+                        st.session_state.messages.append({"role": "assistant", "content": chunk})
+                        with st.chat_message("assistant", avatar=current_avatar):
+                            st.markdown(chunk)
                     save_memory(st.session_state.messages)
             
             st.rerun()
