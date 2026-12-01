@@ -13,8 +13,8 @@ import base64
 import re
 import uuid
 import requests 
-from PIL import Image # 🌟 新增：用于压缩图片
-import io           # 🌟 新增：用于内存处理图片
+from PIL import Image 
+import io           
 
 import nest_asyncio
 nest_asyncio.apply()
@@ -23,18 +23,16 @@ nest_asyncio.apply()
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 API_KEY = RAW_API_KEY.encode("ascii", "ignore").decode("ascii") if RAW_API_KEY else ""
 
-ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "") # 智谱视觉模型 Key
+ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "")
 
 if not API_KEY:
     st.error("⚠️ 找不到 DeepSeek API Key，请检查云平台的 Secrets 设置。")
     st.stop()
 
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
-# 如果配置了智谱 Key，则初始化视觉客户端
 client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn/api/paas/v4/") if ZHIPU_API_KEY else None
-
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GITHUB_REPO = os.getenv("GITHUB_REPO", "") 
 
 # ================= 2. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
@@ -65,7 +63,7 @@ DEFAULT_PROFILE = """
 5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词（如天气）！
 """
 
-# ================= 3. 读写函数 =================
+# ================= 3. 读写与备份函数 =================
 def load_profile():
     if os.path.exists(PROFILE_FILE):
         with open(PROFILE_FILE, "r", encoding="utf-8") as f: return f.read()
@@ -88,20 +86,39 @@ def save_memory(messages):
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
     
+    # 自动备份（每10句触发一次，防丢保底）
     if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
-        auto_cloud_backup(clean_messages)
+        auto_cloud_backup(messages, silent=True)
 
-def auto_cloud_backup(messages):
+def auto_cloud_backup(messages, silent=False):
+    if not GITHUB_TOKEN or not GITHUB_REPO:
+        if not silent: st.error("⚠️ 未配置 GitHub Token 或仓库名！")
+        return False
     try:
         backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+        
+        # 获取文件当前的 SHA（如果存在的话）
         res = requests.get(url, headers=headers)
         sha = res.json().get("sha") if res.status_code == 200 else None
-        data = {"message": "Auto backup", "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")}
+        
+        data = {
+            "message": f"Auto backup: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")
+        }
         if sha: data["sha"] = sha
-        requests.put(url, headers=headers, json=data)
-    except: pass
+        
+        put_res = requests.put(url, headers=headers, json=data)
+        if put_res.status_code in [200, 201]:
+            if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
+            return True
+        else:
+            if not silent: st.error(f"❌ 备份失败：{put_res.status_code} - {put_res.text}")
+            return False
+    except Exception as e:
+        if not silent: st.error(f"❌ 备份出错：{e}")
+        return False
 
 def auto_compress_memory(current_profile):
     if len(current_profile) > 800: 
@@ -225,6 +242,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     try:
         asyncio.run(_generate())
         with open("temp_voice.mp3", "rb") as f: audio_bytes = f.read()
+        if len(audio_bytes) < 1000: return None, 0
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
@@ -256,7 +274,7 @@ st.markdown("""
 components.html("""
 <script>
     window.addEventListener('beforeunload', function (e) {
-        var confirmationMessage = '⚠️ 记忆已实时存盘！建议定期下载备份哦。';
+        var confirmationMessage = '⚠️ 记忆已实时存盘！建议定期下载或云备份哦。';
         (e || window.event).returnValue = confirmationMessage;
         return confirmationMessage;
     });
@@ -288,10 +306,21 @@ st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("**📦 核心：记忆安全**")
+    
+    # 一键云备份按钮
+    if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
+        auto_cloud_backup(st.session_state.messages)
+        
+    # 本地备份
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
     current_time = datetime.datetime.now().strftime("%m%d_%H%M")
-    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True, type="primary")
+    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
     
+    if GITHUB_TOKEN and GITHUB_REPO:
+        st.caption("✅ GitHub 自动备份已开启 (每10句)")
+    else:
+        st.caption("⚠️ 未配置 GitHub，建议手动下载")
+
     st.write("---")
     st.write("**☁️ 天气设置**")
     user_city_input = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
@@ -420,7 +449,7 @@ def run_chat():
         else:
             st.session_state.proactive_busy = False
 
-    # 🌟 接收图片并调用智谱视觉模型 (包含图片压缩和参数修正)
+    # 接收图片并调用视觉模型
     if "uploader_key" not in st.session_state:
         st.session_state.uploader_key = str(uuid.uuid4())
 
@@ -429,7 +458,6 @@ def run_chat():
     if uploaded_img is not None and client_vision:
         with st.spinner("苑正在看图片..."):
             try:
-                # 1. 图片极度压缩，防止请求超时或 400 错误
                 img = Image.open(uploaded_img)
                 img.thumbnail((800, 800)) 
                 
@@ -440,7 +468,6 @@ def run_chat():
                 img_bytes = buffer.getvalue()
                 img_b64 = base64.b64encode(img_bytes).decode("utf-8")
                 
-                # 2. 调用智谱免费 API（移除 max_tokens，修改 temperature）
                 vision_res = client_vision.chat.completions.create(
                     model="glm-4v-flash", 
                     messages=[
