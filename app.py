@@ -70,13 +70,14 @@ def load_memory():
             except: return []
     return []
 
+# 🌟 优化 1：本地保存的记忆从 30 条提高到 100 条
 def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(clean_messages[-30:], f, ensure_ascii=False, indent=2)
+        json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
 
 def load_affection():
     if os.path.exists(AFFECTION_FILE):
@@ -139,6 +140,7 @@ def save_quota(count):
     today = datetime.date.today().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
+@st.cache_data(ttl=3600)
 def get_weather(city):
     if not city: return ""
     try:
@@ -163,7 +165,6 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     
-    # 🌟 伪装音色参数覆盖逻辑
     actual_voice = voice_id
     if "_low" in voice_id:
         actual_voice = voice_id.replace("_low", "")
@@ -249,7 +250,6 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎙️ 声音与记忆**")
-    # 🌟 彻底用基础音色伪装，100% 能出声
     voice_options = {
         "温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", 
         "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", 
@@ -305,20 +305,24 @@ def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
     
-    display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
-    for msg in display_msgs:
+    display_msgs = st.session_state.messages[-8:] if len(st.session_state.messages) > 8 else st.session_state.messages
+    latest_idx = len(st.session_state.messages) - 1
+
+    for idx, msg in enumerate(display_msgs):
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
                 st.markdown(msg["content"])
                 if msg.get("audio"):
-                    audio_html = f"""
-                    <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
-                        <span style="font-size: 16px; margin-right: 8px;">🔊</span>
-                        <audio controls preload="none" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none;" volume="0.6"></audio>
-                    </div>
-                    """
-                    st.markdown(audio_html, unsafe_allow_html=True)
+                    global_idx = len(st.session_state.messages) - len(display_msgs) + idx
+                    if global_idx > latest_idx - 3:
+                        audio_html = f"""
+                        <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
+                            <span style="font-size: 16px; margin-right: 8px;">🔊</span>
+                            <audio controls preload="none" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none;" volume="0.6"></audio>
+                        </div>
+                        """
+                        st.markdown(audio_html, unsafe_allow_html=True)
 
     utc_now = datetime.datetime.utcnow()
     bj_now = utc_now + datetime.timedelta(hours=8)
@@ -341,7 +345,6 @@ def run_chat():
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 🌟 主动发消息（5分钟触发）
     quota = load_quota()
     if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
         if 1 <= hour < 6:
@@ -349,7 +352,10 @@ def run_chat():
         elif quota < 200: 
             st.session_state.proactive_busy = True
             trigger_prompt = f"【系统指令：请主动找宝宝聊一句，分享你现在在做的小事，字数少于20字。⚠️绝对不许提天气！绝对不许提雾！】"
-            temp_messages = st.session_state.messages + [{"role": "user", "content": trigger_prompt}]
+            
+            # 🌟 优化 2：主动发消息时，只取最近 20 条上下文
+            context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
+            temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
@@ -369,7 +375,6 @@ def run_chat():
         else:
             st.session_state.proactive_busy = False
 
-    # 用户输入拦截
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
@@ -410,7 +415,10 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    response = client.chat.completions.create(model="deepseek-chat", messages=st.session_state.messages, temperature=1.3, stream=True, max_tokens=50)
+                    # 🌟 优化 3：正常聊天时，只提取系统人设 + 最近 20 条进行交互，既能保持强逻辑，又不卡
+                    context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.3, stream=True, max_tokens=50)
+                    
                     for chunk in response:
                         if chunk.choices[0].delta.content:
                             full_response += chunk.choices[0].delta.content
@@ -436,13 +444,14 @@ def run_chat():
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
 
+                    # 🌟 优化 4：长期记忆升级！不仅记喜好，还要记事件和关系进展
                     if len(st.session_state.messages) % 8 == 0:
-                        learn_prompt = "请阅读以上聊天记录，提取新喜好或重要信息，用一句话补充（例如：'用户喜欢吃辣'）。只输出这句话。"
-                        temp_messages = st.session_state.messages + [{"role": "user", "content": learn_prompt}]
+                        learn_prompt = "请阅读以上聊天记录，用一句话提炼你们刚才聊到的【重要事件、感情进展或用户的新喜好】，作为你的长期记忆（例如：'今天宝宝带我看了电影，他很开心'）。只输出这句话。"
+                        temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
-                            updated_profile = current_profile + f"\n【记忆】：{new_memory}"
+                            updated_profile = current_profile + f"\n【长期记忆】：{new_memory}"
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                                 
                 except Exception:
@@ -459,4 +468,4 @@ def run_chat():
 if disable_auto:
     run_chat()
 else:
-    st.fragment(run_every=30)(run_chat)()
+    st.fragment(run_every=60)(run_chat)()
