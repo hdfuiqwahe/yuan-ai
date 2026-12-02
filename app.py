@@ -86,7 +86,6 @@ def load_memory():
             except: return []
     return []
 
-# 🌟 优化：本地保存记录扩充到 300 条
 def save_memory(messages):
     clean_messages = []
     for msg in messages:
@@ -126,13 +125,15 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
+    # 终极防丢锁：如果发现核心人设丢了，强行把出厂设置补在前面！
     if "你现在的名字叫“苑”" not in current_profile:
         memory_part = ""
         if "【长期记忆】" in current_profile:
             memory_part = "【长期记忆】" + current_profile.split("【长期记忆】")[-1]
         current_profile = DEFAULT_PROFILE + "\n" + memory_part
 
-    if len(current_profile) > 800: 
+    # 触发门槛降到了 500，更容易触发提炼
+    if len(current_profile) > 500: 
         try:
             if "【长期记忆】" in current_profile:
                 parts = current_profile.split("【长期记忆】", 1)
@@ -147,7 +148,9 @@ def auto_compress_memory(current_profile):
                 )
                 new_memory = res.choices[0].message.content.strip()
                 
-                return core_persona + "【长期记忆】\n" + new_memory
+                current_time = get_bj_time().strftime("%H:%M")
+                updated_text = core_persona + f"【长期记忆】（上次提炼于 {current_time}）：\n" + new_memory
+                return updated_text
             else:
                 return current_profile
         except: 
@@ -547,7 +550,6 @@ def run_chat():
     st.session_state.messages[0]["content"] = sys_prompt
 
     quota = load_quota()
-    # 🌟 主动发消息：取最近 60 句上下文
     if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
         if 1 <= hour < 6:
             pass 
@@ -646,12 +648,10 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    # 🌟 核心修改：把上下文直接从 20 提到 100！
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-100:]
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
-                    # 加大 token 上限，防止话没说完被截断
                     response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
                     
                     for chunk in response:
@@ -661,12 +661,10 @@ def run_chat():
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
-                    # 优先用换行和竖线切分
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
                     if len(chunks) == 1:
                         chunks = [c.strip() for c in re.split(r'(?<=[。？！?!])', full_response) if c.strip()]
                     
-                    # 核心防报错：如果切出来的句子里面没有实质性的汉字（比如只有“叹气”），直接丢掉这句！
                     valid_chunks = []
                     for c in chunks:
                         text_only = re.sub(r'[\(（].*?[\)）]', '', c).strip()
