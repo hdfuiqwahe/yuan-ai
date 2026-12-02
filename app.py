@@ -86,7 +86,6 @@ def save_memory(messages):
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
     
-    # 自动备份（每10句触发一次，防丢保底）
     if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
         auto_cloud_backup(messages, silent=True)
 
@@ -99,7 +98,6 @@ def auto_cloud_backup(messages, silent=False):
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
         
-        # 获取文件当前的 SHA（如果存在的话）
         res = requests.get(url, headers=headers)
         sha = res.json().get("sha") if res.status_code == 200 else None
         
@@ -114,7 +112,7 @@ def auto_cloud_backup(messages, silent=False):
             if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
             return True
         else:
-            if not silent: st.error(f"❌ 备份失败：{put_res.status_code} - {put_res.text}")
+            if not silent: st.error(f"❌ 备份失败：{put_res.status_code}")
             return False
     except Exception as e:
         if not silent: st.error(f"❌ 备份出错：{e}")
@@ -274,7 +272,7 @@ st.markdown("""
 components.html("""
 <script>
     window.addEventListener('beforeunload', function (e) {
-        var confirmationMessage = '⚠️ 记忆已实时存盘！建议定期下载或云备份哦。';
+        var confirmationMessage = '⚠️ 记忆已实时存盘！建议定期下载备份哦。';
         (e || window.event).returnValue = confirmationMessage;
         return confirmationMessage;
     });
@@ -306,20 +304,82 @@ st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("**📦 核心：记忆安全**")
-    
-    # 一键云备份按钮
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
-    # 本地备份
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
     current_time = datetime.datetime.now().strftime("%m%d_%H%M")
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
+
+    st.write("---")
     
-    if GITHUB_TOKEN and GITHUB_REPO:
-        st.caption("✅ GitHub 自动备份已开启 (每10句)")
-    else:
-        st.caption("⚠️ 未配置 GitHub，建议手动下载")
+    # 🌟 核心修改：图片上传中心，统一管理所有图片上传
+    st.write("### 🖼️ 图片上传中心")
+    
+    col_av1, col_av2 = st.columns(2)
+    with col_av1:
+        avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], key="ai_avatar_upload")
+        if avatar_image is not None:
+            save_avatar(f"data:image/png;base64,{base64.b64encode(avatar_image.getvalue()).decode('utf-8')}")
+            st.success("她的头像已更新！")
+            time.sleep(0.5)
+            st.rerun()
+    with col_av2:
+        user_avatar_image = st.file_uploader("你的头像", type=["jpg", "jpeg", "png"], key="user_avatar_upload")
+        if user_avatar_image is not None:
+            save_user_avatar(f"data:image/png;base64,{base64.b64encode(user_avatar_image.getvalue()).decode('utf-8')}")
+            st.success("你的头像已更新！")
+            time.sleep(0.5)
+            st.rerun()
+            
+    st.write("**📸 发送照片给她看**")
+    if "chat_img_key" not in st.session_state:
+        st.session_state.chat_img_key = str(uuid.uuid4())
+        
+    uploaded_img = st.file_uploader("选择一张图片发给她", type=["jpg", "jpeg", "png"], key=st.session_state.chat_img_key, label_visibility="collapsed")
+
+    if uploaded_img is not None and client_vision:
+        with st.spinner("苑正在看图片..."):
+            try:
+                img = Image.open(uploaded_img)
+                img.thumbnail((800, 800)) 
+                
+                buffer = io.BytesIO()
+                if img.mode in ("RGBA", "P"):
+                    img = img.convert("RGB")
+                img.save(buffer, format="JPEG", quality=80) 
+                img_bytes = buffer.getvalue()
+                img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+                
+                vision_res = client_vision.chat.completions.create(
+                    model="glm-4v-flash", 
+                    messages=[
+                        {"role": "user", "content": [
+                            {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                        ]}
+                    ],
+                    temperature=1.0
+                )
+                img_response = vision_res.choices[0].message.content
+                
+                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）"})
+                
+                chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
+                if len(chunks) == 1: chunks = [img_response]
+                
+                for chunk in chunks:
+                    current_voice_id = load_voice()
+                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
+                    new_msg = {"role": "assistant", "content": chunk}
+                    if audio_b64: new_msg["audio"] = audio_b64
+                    st.session_state.messages.append(new_msg)
+                
+                save_memory(st.session_state.messages)
+                st.session_state.chat_img_key = str(uuid.uuid4()) 
+                st.rerun()
+            except Exception as e:
+                st.error(f"视觉模型报错：{e}")
 
     st.write("---")
     st.write("**☁️ 天气设置**")
@@ -331,20 +391,6 @@ with st.expander("🧠 点击展开：面板与设置"):
     disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
     
     st.write("---")
-    st.write("**🖼️ 专属头像**")
-    col_av1, col_av2 = st.columns(2)
-    with col_av1:
-        avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
-        if avatar_image is not None:
-            save_avatar(f"data:image/png;base64,{base64.b64encode(avatar_image.getvalue()).decode('utf-8')}")
-            st.success("已更新！"); time.sleep(1); st.rerun()
-    with col_av2:
-        user_avatar_image = st.file_uploader("你的头像", type=["jpg", "jpeg", "png"], label_visibility="collapsed")
-        if user_avatar_image is not None:
-            save_user_avatar(f"data:image/png;base64,{base64.b64encode(user_avatar_image.getvalue()).decode('utf-8')}")
-            st.success("已更新！"); time.sleep(1); st.rerun()
-
-    st.write("---")
     st.write("**🎙️ 声音与恢复**")
     voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
     current_voice = load_voice()
@@ -354,7 +400,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     selected_voice_id = voice_options[selected_voice_name]
     if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
-    uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], label_visibility="collapsed")
+    uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
         try:
             data = json.load(uploaded_file)
@@ -448,55 +494,6 @@ def run_chat():
             st.session_state.proactive_busy = False
         else:
             st.session_state.proactive_busy = False
-
-    # 接收图片并调用视觉模型
-    if "uploader_key" not in st.session_state:
-        st.session_state.uploader_key = str(uuid.uuid4())
-
-    uploaded_img = st.file_uploader("发送一张图片给她看看...", type=["jpg", "jpeg", "png"], key=st.session_state.uploader_key)
-    
-    if uploaded_img is not None and client_vision:
-        with st.spinner("苑正在看图片..."):
-            try:
-                img = Image.open(uploaded_img)
-                img.thumbnail((800, 800)) 
-                
-                buffer = io.BytesIO()
-                if img.mode in ("RGBA", "P"):
-                    img = img.convert("RGB")
-                img.save(buffer, format="JPEG", quality=80) 
-                img_bytes = buffer.getvalue()
-                img_b64 = base64.b64encode(img_bytes).decode("utf-8")
-                
-                vision_res = client_vision.chat.completions.create(
-                    model="glm-4v-flash", 
-                    messages=[
-                        {"role": "user", "content": [
-                            {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
-                        ]}
-                    ],
-                    temperature=1.0
-                )
-                img_response = vision_res.choices[0].message.content
-                
-                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）"})
-                
-                chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
-                if len(chunks) == 1: chunks = [img_response]
-                
-                for chunk in chunks:
-                    current_voice_id = load_voice()
-                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
-                    new_msg = {"role": "assistant", "content": chunk}
-                    if audio_b64: new_msg["audio"] = audio_b64
-                    st.session_state.messages.append(new_msg)
-                
-                save_memory(st.session_state.messages)
-                st.session_state.uploader_key = str(uuid.uuid4()) 
-                st.rerun()
-            except Exception as e:
-                st.error(f"视觉模型报错：{e}")
 
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
