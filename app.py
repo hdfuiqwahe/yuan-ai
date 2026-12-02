@@ -15,6 +15,7 @@ import uuid
 import requests 
 from PIL import Image 
 import io           
+import random # 🌟 新增：用于公平的游戏随机判定
 
 import nest_asyncio
 nest_asyncio.apply()
@@ -36,7 +37,6 @@ client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn
 
 # ================= 2. 核心时间函数 =================
 def get_bj_time():
-    """获取准确的北京时间"""
     return datetime.datetime.utcnow() + datetime.timedelta(hours=8)
 
 # ================= 3. 记忆与配置 =================
@@ -112,6 +112,7 @@ def auto_cloud_backup(messages, silent=False):
         }
         if sha: data["sha"] = sha
         
+        put_res = requests.put(url, headers=json if False else data) # 修复之前的小typo
         put_res = requests.put(url, headers=headers, json=data)
         if put_res.status_code in [200, 201]:
             if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
@@ -135,7 +136,6 @@ def auto_compress_memory(current_profile):
         except: return current_profile
     return current_profile
 
-# 🌟 修复：日记生成完美融合时间与天气
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
     if os.path.exists(DIARY_FILE):
@@ -144,7 +144,6 @@ def load_or_generate_diary():
             if len(data) == 2 and data[0] == today:
                 return data[1] 
     
-    # 获取当前时空状态
     now = get_bj_time()
     time_context = now.strftime("%Y年%m月%d日 %H:%M")
     city = load_city() or "家里"
@@ -340,10 +339,10 @@ if "messages" not in st.session_state:
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
+if "playing_game" not in st.session_state: st.session_state.playing_game = False # 🌟 游戏状态初始化
 
 st.title("📖 专属恋人 苑")
 
-# 🌟 时空同步显示
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
 st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}")
@@ -562,6 +561,7 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
+        # 吃醋拦截
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
         if is_jealous:
@@ -569,18 +569,41 @@ def run_chat():
             st.session_state.affection = save_affection(aff)
             st.toast("💢 苑吃醋了！好感度 -10", icon="😡")
 
-        magic_commands = {
-            "/摸摸头": "（微微低头，脸颊微红）嗯……| 别闹~",
-            "/抱抱": "（轻轻环住你的腰）乖……| 让我靠一会儿。",
-            "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）| 好啦……",
-            "/玩游戏": "（眼睛一亮）好呀！我们玩石头剪刀布吧。| 你出什么呢？(石头/剪刀/布)……"
-        }
+        # 🌟 游戏与魔法指令处理
+        response_text = None
         
-        if prompt in magic_commands:
-            response_text = magic_commands[prompt]
-            aff = st.session_state.affection + (3 if prompt != "/玩游戏" else 1)
-            st.session_state.affection = save_affection(aff)
+        if prompt in ["/玩游戏", "玩游戏", "玩石头剪刀布"]:
+            st.session_state.playing_game = True
+            response_text = "（眼睛一亮）好呀！那我们来玩石头剪刀布。| 宝宝你先出，我数到三一起出哦……"
+        
+        elif st.session_state.playing_game and prompt in ["石头", "剪刀", "布"]:
+            st.session_state.playing_game = False
+            ai_choice = random.choice(["石头", "剪刀", "布"])
             
+            if prompt == ai_choice:
+                result_text = f"（出{ai_choice}）居然出一样的！| 哼，心有灵犀算你及格吧……"
+            elif (prompt == "石头" and ai_choice == "剪刀") or \
+                 (prompt == "剪刀" and ai_choice == "布") or \
+                 (prompt == "布" and ai_choice == "石头"):
+                aff = st.session_state.affection + 3
+                st.session_state.affection = save_affection(aff)
+                result_text = f"（出{ai_choice}）啊！我输了！| 不算不算，你肯定偷看我的心思了！| （扯你衣角）再来一局嘛……"
+            else:
+                result_text = f"（出{ai_choice}）耶，我赢了！| 承认吧，你根本赢不了本小姐……| 快说，输了要怎么惩罚你？"
+            response_text = result_text
+
+        elif prompt in ["/摸摸头", "/抱抱", "/亲亲"]:
+            magic_commands = {
+                "/摸摸头": "（微微低头，脸颊微红）嗯……| 别闹~",
+                "/抱抱": "（轻轻环住你的腰）乖……| 让我靠一会儿。",
+                "/亲亲": "（掩嘴轻笑，在你脸颊印下一吻）| 好啦……"
+            }
+            response_text = magic_commands[prompt]
+            aff = st.session_state.affection + 3
+            st.session_state.affection = save_affection(aff)
+
+        # 如果触发了魔法指令或游戏
+        if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             for chunk in chunks:
                 current_voice_id = load_voice()
@@ -593,6 +616,7 @@ def run_chat():
             st.rerun() 
             
         else:
+            # 正常聊天逻辑
             aff = st.session_state.affection
             if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]): aff += 2
             if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]): aff -= 5
