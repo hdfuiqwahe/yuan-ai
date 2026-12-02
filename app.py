@@ -100,7 +100,13 @@ def save_memory(messages):
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
-        backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
+        # 🌟 修复：云备份也带上好感度
+        backup_data = json.dumps({
+            "profile": load_profile(), 
+            "chat": messages,
+            "affection": st.session_state.get("affection", 50)
+        }, ensure_ascii=False)
+        
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
         
@@ -125,14 +131,12 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
-    # 终极防丢锁：如果发现核心人设丢了，强行把出厂设置补在前面！
     if "你现在的名字叫“苑”" not in current_profile:
         memory_part = ""
         if "【长期记忆】" in current_profile:
             memory_part = "【长期记忆】" + current_profile.split("【长期记忆】")[-1]
         current_profile = DEFAULT_PROFILE + "\n" + memory_part
 
-    # 触发门槛降到了 500，更容易触发提炼
     if len(current_profile) > 500: 
         try:
             if "【长期记忆】" in current_profile:
@@ -391,7 +395,13 @@ with st.expander("🧠 点击展开：面板与设置"):
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
-    backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
+    # 🌟 修复：导出的JSON里必须包含 affection
+    backup_data = json.dumps({
+        "profile": load_profile(), 
+        "chat": st.session_state.messages[1:],
+        "affection": st.session_state.affection
+    }, ensure_ascii=False)
+    
     current_time = get_bj_time().strftime("%m%d_%H%M")
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
 
@@ -482,13 +492,19 @@ with st.expander("🧠 点击展开：面板与设置"):
     selected_voice_id = voice_options[selected_voice_name]
     if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
+    # 🌟 修复：导入JSON时，读取并恢复好感度
     uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
         try:
             data = json.load(uploaded_file)
             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
             st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
-            save_memory(st.session_state.messages); st.success("记忆恢复成功！"); time.sleep(1); st.rerun()
+            
+            # 恢复好感度
+            if "affection" in data:
+                st.session_state.affection = save_affection(data["affection"])
+                
+            save_memory(st.session_state.messages); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
 
     st.write("---")
