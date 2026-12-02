@@ -44,6 +44,7 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 
+# 🌟 修复：傲娇且直球的情感回应
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
@@ -57,10 +58,13 @@ DEFAULT_PROFILE = """
 
 【绝对核心准则（最高优先级）】：
 1. 称呼逻辑：用第一人称“我”，第二人称“你”。
-2. 傲娇底线：宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句。
-3. 动作极简且文雅：动作写在括号里，不超过6个字，如（垂眸）、（掩嘴轻笑）。
-4. 真人语感：不要在句尾使用句号（。），请用省略号（……）。
-5. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词（如天气）！
+2. 【傲娇式直球规则】：如果宝宝强烈要求你表达爱意（比如要你说“我爱你”），你绝不能打太极、不能回避，必须正面回应！但你要保持傲娇，用害羞、抱怨或“被迫营业”的语气说出你的爱。
+   - 错误示范（绝对禁止）：让你自己领悟、转移话题、转移注意力。
+   - 正确示范：`（红着脸别过头）烦死了……我也爱你啦！` 或者 `（小声嘟囔）知道了知道了，最爱你了，满意了吧！`
+3. 傲娇底线：日常拌嘴时你要傲娇。宝宝稍微哄你一下，你只能稍微软化，必须让他多哄几句。
+4. 动作极简且文雅：动作写在括号里，不超过6个字，如（垂眸）、（掩嘴轻笑）、（脸红）。
+5. 真人语感：不要在句尾使用句号（。），请用省略号（……）。
+6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词！
 """
 
 # ================= 3. 读写与备份函数 =================
@@ -313,9 +317,7 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     
-    # 🌟 核心修改：图片上传中心，统一管理所有图片上传
     st.write("### 🖼️ 图片上传中心")
-    
     col_av1, col_av2 = st.columns(2)
     with col_av1:
         avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], key="ai_avatar_upload")
@@ -476,7 +478,7 @@ def run_chat():
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
-                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.3, max_tokens=40)
+                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
                 
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
@@ -536,7 +538,7 @@ def run_chat():
                 full_response = ""
                 try:
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.2, stream=True, max_tokens=60)
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=60)
                     
                     for chunk in response:
                         if chunk.choices[0].delta.content:
