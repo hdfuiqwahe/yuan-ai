@@ -186,7 +186,7 @@ def load_or_generate_diary():
         - 天气：{weather}
         
         请写一篇60字以内的私人小日记，记录你今天的心情，或者对男朋友（宝宝）想说的话。
-        要求：日记中必须自然地提及当前的时间或天气（比如“今天广州下雨了”或“现在晚上八点了”），不要像机器一样生硬地报天气。
+        要求：日记中必须自然地提及当前的时间或天气，不要像机器一样生硬地报天气。
         语气要温婉、傲娇、或者感慨生活小事。
         绝对禁止涉及怀孕、生子、带娃等家庭伦理剧情！
         """
@@ -367,6 +367,7 @@ if "last_interaction" not in st.session_state: st.session_state.last_interaction
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
 if "playing_game" not in st.session_state: st.session_state.playing_game = False 
+if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 # 🌟 初始化对话轮数计数器
 
 st.title("📖 专属恋人 苑")
 
@@ -396,7 +397,6 @@ with st.expander("🧠 点击展开：面板与设置"):
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
-    # 🌟 优化：在导出的 JSON 里加上最后聊天时间和导出时间
     last_chat_time = st.session_state.messages[-1].get("time", "未知") if len(st.session_state.messages) > 1 else "暂无"
     last_chat_text = st.session_state.messages[-1]["content"] if len(st.session_state.messages) > 1 else "暂无"
     
@@ -515,7 +515,8 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     current_profile_text = load_profile()
-    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=200)
+    # 🌟 修复：让左侧文本框实时读取最新文件，不再显示旧缓存
+    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=200, key="profile_editor")
     if st.button("保存设定"):
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
         st.session_state.messages[0]["content"] = new_profile_text
@@ -540,7 +541,6 @@ def run_chat():
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
-                # 如果有时间，加上一个极小的灰色时间戳
                 if "time" in msg:
                     st.caption(f"🕒 {msg['time']}")
                 
@@ -609,6 +609,9 @@ def run_chat():
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
+        
+        # 🌟 修复：增加精准的对话轮数计数器
+        st.session_state.user_msg_count += 1
         
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
@@ -715,7 +718,8 @@ def run_chat():
                     
                     save_memory(st.session_state.messages)
 
-                    if len(st.session_state.messages) % 8 == 0:
+                    # 🌟 核心修复：使用 user_msg_count 计数，聊满 4 个来回必定更新并强制刷新页面！
+                    if st.session_state.user_msg_count % 4 == 0:
                         learn_prompt = "请阅读以上聊天记录，用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为你的长期记忆（例如：'宝宝今天工作很辛苦'）。只输出这句话，不要输出其他废话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
@@ -723,6 +727,9 @@ def run_chat():
                         if new_memory and len(new_memory) > 2:
                             updated_profile = auto_compress_memory(current_profile, new_memory) 
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+                            st.toast("💾 记忆更新成功！", icon="📖")
+                            time.sleep(1)
+                            st.rerun() # 强制刷新网页，让左侧的框框立刻显示新记忆
                                 
                 except Exception:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
