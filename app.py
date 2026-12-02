@@ -60,6 +60,7 @@ DEFAULT_PROFILE = """
 2. 【短句连环发】：你的回复必须极短！尽量多说几句，不要一次性长篇大论。
 3. 【知心导师权限】：平时不许说教！但如果宝宝遇到困难主动问你，你要用温柔、有逻辑的语言给他建议。
 4. 【吃醋机制】：如果宝宝夸了其他女生，你绝对不能装作不在乎！你要立刻吃醋，语气要酸溜溜的，让他必须哄你才原谅他。
+5. 【禁止纯动作】：绝对禁止只发括号里的动作！你必须把你想说的台词说完整！
 
 【绝对核心准则（最高优先级）】：
 1. 称呼逻辑：用第一人称“我”，第二人称“你”。
@@ -260,11 +261,11 @@ def get_weather(city):
         return f"当前{city}的天气是{desc_text}，气温{temp}度。"
     except: return ""
 
-# ================= 5. 语音生成函数（防残缺绝杀版） =================
+# ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     # 1. 剔除完整的动作描写
     clean_text = re.sub(r'[\(（].*?[\)）]', '', text).strip()
-    # 2. 🌟 绝杀残缺括号：只要有左括号没右括号，直接连后面的文字全干掉
+    # 2. 绝杀残缺括号
     clean_text = re.sub(r'[\(（].*', '', clean_text).strip()
     
     # 3. 剔除表情包
@@ -272,8 +273,8 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
-    # 🌟 4. 极限判定：剔除后如果没东西了，或者少于2个字符，坚决不生成！
-    if len(clean_text) < 2 or all(c in "，。？！,.?!" for c in clean_text): 
+    # 4. 剔除纯标点或过短文本
+    if len(clean_text) < 4 or all(c in "，。？！,.?!" for c in clean_text): 
         return None, 0
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
@@ -304,7 +305,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     try:
         asyncio.run(_generate())
         with open("temp_voice.mp3", "rb") as f: audio_bytes = f.read()
-        if len(audio_bytes) < 1500: return None, 0 # 小于1.5kb的残缺音频不要
+        if len(audio_bytes) < 1500: return None, 0 
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
@@ -646,7 +647,7 @@ def run_chat():
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
-                    # 🌟 修复：加大 token 上限，防止话没说完被截断
+                    # 加大 token 上限，防止话没说完被截断
                     response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
                     
                     for chunk in response:
@@ -656,17 +657,27 @@ def run_chat():
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
+                    # 🌟 修复：优先用换行和竖线切分。如果模型输出全是逗号，不切分！
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
-                    if len(chunks) == 1:
-                        chunks = [c.strip() for c in re.split(r'(?<=[，。？！,.?!])', full_response) if c.strip()]
-                        if len(chunks) > 3: chunks = chunks[:3] 
                     
-                    # 🌟 修复：如果切分后啥也没了，塞一句废话防报错
-                    if not chunks: chunks = ["（微微低头）"]
+                    # 如果没有竖线，只有极少数情况才按句号问号切分，绝不按逗号切
+                    if len(chunks) == 1:
+                        chunks = [c.strip() for c in re.split(r'(?<=[。？！?!])', full_response) if c.strip()]
+                    
+                    # 🌟 核心防报错：如果切出来的句子里面没有实质性的汉字（比如只有“叹气”），直接丢掉这句！
+                    valid_chunks = []
+                    for c in chunks:
+                        # 剔除括号后，看还剩几个字
+                        text_only = re.sub(r'[\(（].*?[\)）]', '', c).strip()
+                        # 如果有超过3个字的纯文字，或者有引号，才算有效台词
+                        if len(text_only) >= 3 or "“" in c or "”" in c:
+                            valid_chunks.append(c)
+                    
+                    if not valid_chunks: valid_chunks = ["（微微低头）你刚才说什么？"]
                     
                     message_placeholder.empty()
                     
-                    for chunk in chunks:
+                    for chunk in valid_chunks:
                         current_voice_id = load_voice()
                         audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
                         new_msg = {"role": "assistant", "content": chunk}
