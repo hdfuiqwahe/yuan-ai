@@ -260,16 +260,20 @@ def get_weather(city):
         return f"当前{city}的天气是{desc_text}，气温{temp}度。"
     except: return ""
 
-# ================= 5. 语音生成函数 =================
+# ================= 5. 语音生成函数（防残缺绝杀版） =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
-    clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
-    clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
+    # 1. 剔除完整的动作描写
+    clean_text = re.sub(r'[\(（].*?[\)）]', '', text).strip()
+    # 2. 🌟 绝杀残缺括号：只要有左括号没右括号，直接连后面的文字全干掉
+    clean_text = re.sub(r'[\(（].*', '', clean_text).strip()
+    
+    # 3. 剔除表情包
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
-    # 🌟 修复：如果只剩标点符号或空字符，直接返回
-    if not clean_text or len(clean_text) < 1 or all(c in "，。？！,.?!" for c in clean_text): 
+    # 🌟 4. 极限判定：剔除后如果没东西了，或者少于2个字符，坚决不生成！
+    if len(clean_text) < 2 or all(c in "，。？！,.?!" for c in clean_text): 
         return None, 0
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
@@ -300,7 +304,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     try:
         asyncio.run(_generate())
         with open("temp_voice.mp3", "rb") as f: audio_bytes = f.read()
-        if len(audio_bytes) < 1000: return None, 0
+        if len(audio_bytes) < 1500: return None, 0 # 小于1.5kb的残缺音频不要
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
@@ -643,7 +647,7 @@ def run_chat():
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
                     # 🌟 修复：加大 token 上限，防止话没说完被截断
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=100)
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
                     
                     for chunk in response:
                         if chunk.choices[0].delta.content:
