@@ -86,13 +86,14 @@ def load_memory():
             except: return []
     return []
 
+# 🌟 优化：本地保存记录扩充到 300 条
 def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
             clean_messages.append({"role": msg["role"], "content": msg["content"]})
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(clean_messages[-100:], f, ensure_ascii=False, indent=2)
+        json.dump(clean_messages[-300:], f, ensure_ascii=False, indent=2)
     
     if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
         auto_cloud_backup(messages, silent=True)
@@ -125,7 +126,6 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
-    # 🌟 终极防丢锁：如果发现核心人设丢了，强行把出厂设置补在前面！
     if "你现在的名字叫“苑”" not in current_profile:
         memory_part = ""
         if "【长期记忆】" in current_profile:
@@ -547,6 +547,7 @@ def run_chat():
     st.session_state.messages[0]["content"] = sys_prompt
 
     quota = load_quota()
+    # 🌟 主动发消息：取最近 60 句上下文
     if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
         if 1 <= hour < 6:
             pass 
@@ -554,7 +555,7 @@ def run_chat():
             st.session_state.proactive_busy = True
             trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！】"
             
-            context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:] 
+            context_messages = st.session_state.messages[:1] + st.session_state.messages[-60:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
@@ -645,10 +646,12 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
+                    # 🌟 核心修改：把上下文直接从 20 提到 100！
+                    context_messages = st.session_state.messages[:1] + st.session_state.messages[-100:]
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
+                    # 加大 token 上限，防止话没说完被截断
                     response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
                     
                     for chunk in response:
@@ -658,10 +661,12 @@ def run_chat():
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
+                    # 优先用换行和竖线切分
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
                     if len(chunks) == 1:
                         chunks = [c.strip() for c in re.split(r'(?<=[。？！?!])', full_response) if c.strip()]
                     
+                    # 核心防报错：如果切出来的句子里面没有实质性的汉字（比如只有“叹气”），直接丢掉这句！
                     valid_chunks = []
                     for c in chunks:
                         text_only = re.sub(r'[\(（].*?[\)）]', '', c).strip()
