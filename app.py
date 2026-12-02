@@ -129,26 +129,21 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
-# 🌟 核心修复：移除字数门槛，每次触发必定追加记忆
 def auto_compress_memory(current_profile, new_memory=""):
-    # 1. 强制补全核心设定，防止被吞
     if "你现在的名字叫“苑”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
-    # 2. 如果有新记忆，直接拼接在后面
     if new_memory:
         if "【长期记忆】" in current_profile:
             parts = current_profile.split("【长期记忆】", 1)
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
             
-            # 把新记忆追加在旧记忆后面，用逗号隔开
             if old_memory:
                 combined_memory = old_memory + "，" + new_memory
             else:
                 combined_memory = new_memory
                 
-            # 如果记忆太长（超过 300 字），就让 AI 总结压缩一次
             if len(combined_memory) > 300:
                 try:
                     compress_prompt = f"你是记忆整理助手。请将以下恋爱记忆进行去重和精简，保留最温馨的细节，压缩到100字以内：\n{combined_memory}"
@@ -401,11 +396,18 @@ with st.expander("🧠 点击展开：面板与设置"):
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
+    # 🌟 优化：在导出的 JSON 里加上最后聊天时间和导出时间
+    last_chat_time = st.session_state.messages[-1].get("time", "未知") if len(st.session_state.messages) > 1 else "暂无"
+    last_chat_text = st.session_state.messages[-1]["content"] if len(st.session_state.messages) > 1 else "暂无"
+    
     backup_data = json.dumps({
         "profile": load_profile(), 
         "chat": st.session_state.messages[1:],
-        "affection": st.session_state.affection
-    }, ensure_ascii=False)
+        "affection": st.session_state.affection,
+        "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
+        "last_chat_time": last_chat_time,
+        "last_chat_text": last_chat_text
+    }, ensure_ascii=False, indent=2)
     
     current_time = get_bj_time().strftime("%m%d_%H%M")
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
@@ -460,7 +462,8 @@ with st.expander("🧠 点击展开：面板与设置"):
                 )
                 img_response = vision_res.choices[0].message.content
                 
-                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）"})
+                now_str = get_bj_time().strftime("%m-%d %H:%M")
+                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）", "time": now_str})
                 
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
                 if len(chunks) == 1: chunks = [img_response]
@@ -468,7 +471,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                 for chunk in chunks:
                     current_voice_id = load_voice()
                     audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
-                    new_msg = {"role": "assistant", "content": chunk}
+                    new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                     if audio_b64: new_msg["audio"] = audio_b64
                     st.session_state.messages.append(new_msg)
                 
@@ -537,6 +540,10 @@ def run_chat():
         if msg["role"] != "system":
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
+                # 如果有时间，加上一个极小的灰色时间戳
+                if "time" in msg:
+                    st.caption(f"🕒 {msg['time']}")
+                
                 st.markdown(msg["content"])
                 if msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
@@ -583,10 +590,11 @@ def run_chat():
                 proactive_msg = response.choices[0].message.content
                 
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
+                now_str = get_bj_time().strftime("%m-%d %H:%M")
                 for chunk in chunks:
                     current_voice_id = load_voice()
                     audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
-                    new_msg = {"role": "assistant", "content": chunk}
+                    new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                     if audio_b64: new_msg["audio"] = audio_b64
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
@@ -643,12 +651,13 @@ def run_chat():
 
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
+            now_str = get_bj_time().strftime("%m-%d %H:%M")
             for chunk in chunks:
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
-                new_msg = {"role": "assistant", "content": chunk}
+                new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
-                st.session_state.messages.append({"role": "user", "content": prompt})
+                st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
@@ -659,9 +668,12 @@ def run_chat():
             if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]): aff -= 5
             st.session_state.affection = save_affection(aff) 
             
+            now_str = get_bj_time().strftime("%m-%d %H:%M")
+            
             with st.chat_message("user", avatar=current_user_avatar):
+                st.caption(f"🕒 {now_str}")
                 st.markdown(prompt)
-            st.session_state.messages.append({"role": "user", "content": prompt})
+            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
 
             with st.chat_message("assistant", avatar=current_avatar):
                 message_placeholder = st.empty()
@@ -697,13 +709,12 @@ def run_chat():
                     for chunk in valid_chunks:
                         current_voice_id = load_voice()
                         audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
-                        new_msg = {"role": "assistant", "content": chunk}
+                        new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                         if audio_base64: new_msg["audio"] = audio_base64
                         st.session_state.messages.append(new_msg)
                     
                     save_memory(st.session_state.messages)
 
-                    # 🌟 核心：每聊 8 句，强制提炼并追加新记忆（去掉了字数门槛）
                     if len(st.session_state.messages) % 8 == 0:
                         learn_prompt = "请阅读以上聊天记录，用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为你的长期记忆（例如：'宝宝今天工作很辛苦'）。只输出这句话，不要输出其他废话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
@@ -718,7 +729,7 @@ def run_chat():
                         st.session_state.messages.pop() 
                     fallback_msg = "（揉了揉眉心）方才走神了……"
                     message_placeholder.markdown(fallback_msg)
-                    st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
+                    st.session_state.messages.append({"role": "assistant", "content": fallback_msg, "time": now_str})
                     save_memory(st.session_state.messages)
             
             st.rerun()
