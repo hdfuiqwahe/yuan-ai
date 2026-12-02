@@ -100,7 +100,6 @@ def save_memory(messages):
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
-        # 🌟 修复：云备份也带上好感度
         backup_data = json.dumps({
             "profile": load_profile(), 
             "chat": messages,
@@ -130,35 +129,42 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
-def auto_compress_memory(current_profile):
+# 🌟 核心修复：移除字数门槛，每次触发必定追加记忆
+def auto_compress_memory(current_profile, new_memory=""):
+    # 1. 强制补全核心设定，防止被吞
     if "你现在的名字叫“苑”" not in current_profile:
-        memory_part = ""
+        current_profile = DEFAULT_PROFILE + "\n" + current_profile
+    
+    # 2. 如果有新记忆，直接拼接在后面
+    if new_memory:
         if "【长期记忆】" in current_profile:
-            memory_part = "【长期记忆】" + current_profile.split("【长期记忆】")[-1]
-        current_profile = DEFAULT_PROFILE + "\n" + memory_part
-
-    if len(current_profile) > 500: 
-        try:
-            if "【长期记忆】" in current_profile:
-                parts = current_profile.split("【长期记忆】", 1)
-                core_persona = parts[0]  
-                memory_part = parts[1]   
-                
-                compress_prompt = f"你是记忆整理助手。请将以下恋爱记忆进行去重和精简，提取最温馨的细节，控制在3句话以内，用逗号隔开：\n{memory_part}"
-                res = client.chat.completions.create(
-                    model="deepseek-chat",
-                    messages=[{"role": "user", "content": compress_prompt}],
-                    max_tokens=150
-                )
-                new_memory = res.choices[0].message.content.strip()
-                
-                current_time = get_bj_time().strftime("%H:%M")
-                updated_text = core_persona + f"【长期记忆】（上次提炼于 {current_time}）：\n" + new_memory
-                return updated_text
+            parts = current_profile.split("【长期记忆】", 1)
+            core_persona = parts[0].strip()
+            old_memory = parts[1].strip()
+            
+            # 把新记忆追加在旧记忆后面，用逗号隔开
+            if old_memory:
+                combined_memory = old_memory + "，" + new_memory
             else:
-                return current_profile
-        except: 
-            return current_profile
+                combined_memory = new_memory
+                
+            # 如果记忆太长（超过 300 字），就让 AI 总结压缩一次
+            if len(combined_memory) > 300:
+                try:
+                    compress_prompt = f"你是记忆整理助手。请将以下恋爱记忆进行去重和精简，保留最温馨的细节，压缩到100字以内：\n{combined_memory}"
+                    res = client.chat.completions.create(
+                        model="deepseek-chat",
+                        messages=[{"role": "user", "content": compress_prompt}],
+                        max_tokens=150
+                    )
+                    combined_memory = res.choices[0].message.content.strip()
+                except:
+                    pass
+            
+            return core_persona + "\n\n【长期记忆】：\n" + combined_memory
+        else:
+            return current_profile + "\n\n【长期记忆】：\n" + new_memory
+            
     return current_profile
 
 def load_or_generate_diary():
@@ -395,7 +401,6 @@ with st.expander("🧠 点击展开：面板与设置"):
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
-    # 🌟 修复：导出的JSON里必须包含 affection
     backup_data = json.dumps({
         "profile": load_profile(), 
         "chat": st.session_state.messages[1:],
@@ -492,7 +497,6 @@ with st.expander("🧠 点击展开：面板与设置"):
     selected_voice_id = voice_options[selected_voice_name]
     if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
-    # 🌟 修复：导入JSON时，读取并恢复好感度
     uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
         try:
@@ -500,7 +504,6 @@ with st.expander("🧠 点击展开：面板与设置"):
             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
             st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
             
-            # 恢复好感度
             if "affection" in data:
                 st.session_state.affection = save_affection(data["affection"])
                 
@@ -700,13 +703,14 @@ def run_chat():
                     
                     save_memory(st.session_state.messages)
 
+                    # 🌟 核心：每聊 8 句，强制提炼并追加新记忆（去掉了字数门槛）
                     if len(st.session_state.messages) % 8 == 0:
-                        learn_prompt = "请用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为长期记忆。只输出一句话。"
+                        learn_prompt = "请阅读以上聊天记录，用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为你的长期记忆（例如：'宝宝今天工作很辛苦'）。只输出这句话，不要输出其他废话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
-                            updated_profile = auto_compress_memory(current_profile + f"\n【长期记忆】：{new_memory}") 
+                            updated_profile = auto_compress_memory(current_profile, new_memory) 
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                                 
                 except Exception:
