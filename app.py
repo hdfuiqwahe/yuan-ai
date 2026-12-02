@@ -125,17 +125,31 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
+    # 只有当内容过长时才压缩
     if len(current_profile) > 800: 
         try:
-            res = client.chat.completions.create(
-                model="deepseek-chat",
-                messages=[{"role": "user", "content": "请总结以下人设文件中的【长期记忆】部分，保留最重要的喜好，压缩到3句话以内。\n\n" + current_profile}],
-                max_tokens=200
-            )
-            return res.choices[0].message.content.strip()
-        except: return current_profile
+            # 🌟 核心安全锁：以【长期记忆】为界，把前面的“核心人设”和后面的“记忆”切开
+            if "【长期记忆】" in current_profile:
+                parts = current_profile.split("【长期记忆】")
+                core_persona = parts[0]  # 核心人设（名字、性格、铁律等），绝对不许动
+                memory_part = parts[1]   # 记忆部分
+                
+                compress_prompt = f"请将以下恋爱记忆总结成3句以内的话，保留最温馨、最重要的细节，用逗号隔开：\n{memory_part}"
+                res = client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[{"role": "user", "content": compress_prompt}],
+                    max_tokens=150
+                )
+                new_memory = res.choices[0].message.content.strip()
+                
+                # 拼接回去：完美保留原版核心人设 + 新的精简记忆
+                return core_persona + "【长期记忆】\n" + new_memory
+            else:
+                # 如果没有【长期记忆】这个标记，为了安全，绝不压缩，防止把人设吃掉
+                return current_profile
+        except: 
+            return current_profile
     return current_profile
-
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
     if os.path.exists(DIARY_FILE):
