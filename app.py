@@ -15,7 +15,7 @@ import uuid
 import requests 
 from PIL import Image 
 import io           
-import random # 🌟 新增：用于公平的游戏随机判定
+import random 
 
 import nest_asyncio
 nest_asyncio.apply()
@@ -112,7 +112,6 @@ def auto_cloud_backup(messages, silent=False):
         }
         if sha: data["sha"] = sha
         
-        put_res = requests.put(url, headers=json if False else data) # 修复之前的小typo
         put_res = requests.put(url, headers=headers, json=data)
         if put_res.status_code in [200, 201]:
             if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
@@ -125,14 +124,12 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
-    # 只有当内容过长时才压缩
     if len(current_profile) > 800: 
         try:
-            # 🌟 核心安全锁：以【长期记忆】为界，把前面的“核心人设”和后面的“记忆”切开
             if "【长期记忆】" in current_profile:
-                parts = current_profile.split("【长期记忆】")
-                core_persona = parts[0]  # 核心人设（名字、性格、铁律等），绝对不许动
-                memory_part = parts[1]   # 记忆部分
+                parts = current_profile.split("【长期记忆】", 1)
+                core_persona = parts[0]  
+                memory_part = parts[1]   
                 
                 compress_prompt = f"请将以下恋爱记忆总结成3句以内的话，保留最温馨、最重要的细节，用逗号隔开：\n{memory_part}"
                 res = client.chat.completions.create(
@@ -142,14 +139,13 @@ def auto_compress_memory(current_profile):
                 )
                 new_memory = res.choices[0].message.content.strip()
                 
-                # 拼接回去：完美保留原版核心人设 + 新的精简记忆
                 return core_persona + "【长期记忆】\n" + new_memory
             else:
-                # 如果没有【长期记忆】这个标记，为了安全，绝不压缩，防止把人设吃掉
                 return current_profile
         except: 
             return current_profile
     return current_profile
+
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
     if os.path.exists(DIARY_FILE):
@@ -272,7 +268,9 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
-    if not clean_text: return None, 0
+    # 🌟 修复：如果只剩标点符号或空字符，直接返回
+    if not clean_text or len(clean_text) < 1 or all(c in "，。？！,.?!" for c in clean_text): 
+        return None, 0
     
     clean_text = clean_text.replace("。", "……").replace(".", "……")
     
@@ -353,7 +351,7 @@ if "messages" not in st.session_state:
 if "last_interaction" not in st.session_state: st.session_state.last_interaction = time.time() 
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
-if "playing_game" not in st.session_state: st.session_state.playing_game = False # 🌟 游戏状态初始化
+if "playing_game" not in st.session_state: st.session_state.playing_game = False 
 
 st.title("📖 专属恋人 苑")
 
@@ -575,7 +573,6 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 吃醋拦截
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
         if is_jealous:
@@ -583,7 +580,6 @@ def run_chat():
             st.session_state.affection = save_affection(aff)
             st.toast("💢 苑吃醋了！好感度 -10", icon="😡")
 
-        # 🌟 游戏与魔法指令处理
         response_text = None
         
         if prompt in ["/玩游戏", "玩游戏", "玩石头剪刀布"]:
@@ -616,7 +612,6 @@ def run_chat():
             aff = st.session_state.affection + 3
             st.session_state.affection = save_affection(aff)
 
-        # 如果触发了魔法指令或游戏
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             for chunk in chunks:
@@ -630,7 +625,6 @@ def run_chat():
             st.rerun() 
             
         else:
-            # 正常聊天逻辑
             aff = st.session_state.affection
             if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]): aff += 2
             if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]): aff -= 5
@@ -648,7 +642,8 @@ def run_chat():
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=60)
+                    # 🌟 修复：加大 token 上限，防止话没说完被截断
+                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=100)
                     
                     for chunk in response:
                         if chunk.choices[0].delta.content:
@@ -661,6 +656,9 @@ def run_chat():
                     if len(chunks) == 1:
                         chunks = [c.strip() for c in re.split(r'(?<=[，。？！,.?!])', full_response) if c.strip()]
                         if len(chunks) > 3: chunks = chunks[:3] 
+                    
+                    # 🌟 修复：如果切分后啥也没了，塞一句废话防报错
+                    if not chunks: chunks = ["（微微低头）"]
                     
                     message_placeholder.empty()
                     
