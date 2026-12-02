@@ -130,9 +130,16 @@ def load_or_generate_diary():
     
     # 生成新日记
     try:
+        diary_prompt = """
+        你是苑，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
+        （注：这里的“宝宝”指的是你的男朋友，不是肚子里的孩子！）
+        请写一篇50字以内的私人小日记，记录你今天的心情，或者对男朋友（宝宝）想说的话。
+        语气要温婉、傲娇、或者感慨生活小事。
+        绝对禁止涉及怀孕、生子、带娃等跨越太大的家庭伦理剧情！
+        """
         res = client.chat.completions.create(
             model="deepseek-chat",
-            messages=[{"role": "user", "content": "你是苑，请写一篇50字以内的私人小日记，记录你今天的心情，或者对宝宝想说的话。语气要温婉或傲娇。"}],
+            messages=[{"role": "user", "content": diary_prompt}],
             max_tokens=100
         )
         diary_text = res.choices[0].message.content.strip()
