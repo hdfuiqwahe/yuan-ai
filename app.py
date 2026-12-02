@@ -34,7 +34,12 @@ if not API_KEY:
 client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
 client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn/api/paas/v4/") if ZHIPU_API_KEY else None
 
-# ================= 2. 记忆与配置 =================
+# ================= 2. 核心时间函数 =================
+def get_bj_time():
+    """获取准确的北京时间"""
+    return datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+
+# ================= 3. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
 PROFILE_FILE = "ai_profile.txt"
 VOICE_FILE = "voice_config.txt"
@@ -65,7 +70,7 @@ DEFAULT_PROFILE = """
 6. 🚫绝对禁止复读：绝对禁止连续两句话提到同一个词！
 """
 
-# ================= 3. 读写与备份函数 =================
+# ================= 4. 读写与备份函数 =================
 def load_profile():
     if os.path.exists(PROFILE_FILE):
         with open(PROFILE_FILE, "r", encoding="utf-8") as f: return f.read()
@@ -92,9 +97,7 @@ def save_memory(messages):
         auto_cloud_backup(messages, silent=True)
 
 def auto_cloud_backup(messages, silent=False):
-    if not GITHUB_TOKEN or not GITHUB_REPO:
-        if not silent: st.error("⚠️ 未配置 GitHub Token 或仓库名！")
-        return False
+    if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
         backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
@@ -104,7 +107,7 @@ def auto_cloud_backup(messages, silent=False):
         sha = res.json().get("sha") if res.status_code == 200 else None
         
         data = {
-            "message": f"Auto backup: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "message": f"Auto backup: {get_bj_time().strftime('%Y-%m-%d %H:%M:%S')}",
             "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")
         }
         if sha: data["sha"] = sha
@@ -132,9 +135,9 @@ def auto_compress_memory(current_profile):
         except: return current_profile
     return current_profile
 
-# 🌟 修复：防脑补的私人日记生成
+# 🌟 修复：基于北京时间生成日记
 def load_or_generate_diary():
-    today = datetime.datetime.now().strftime("%Y-%m-%d")
+    today = get_bj_time().strftime("%Y-%m-%d") # 使用北京时间
     if os.path.exists(DIARY_FILE):
         with open(DIARY_FILE, "r", encoding="utf-8") as f:
             data = f.read().split("\n", 1)
@@ -210,7 +213,7 @@ def save_city(city):
     with open(CITY_FILE, "w", encoding="utf-8") as f: f.write(city)
 
 def load_quota():
-    today = datetime.date.today().strftime("%Y-%m-%d")
+    today = get_bj_time().strftime("%Y-%m-%d")
     if os.path.exists(QUOTA_FILE):
         with open(QUOTA_FILE, "r", encoding="utf-8") as f:
             data = f.read().split(",")
@@ -218,14 +221,16 @@ def load_quota():
     return 0
 
 def save_quota(count):
-    today = datetime.date.today().strftime("%Y-%m-%d")
+    today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
 @st.cache_data(ttl=3600)
 def get_weather(city):
     if not city: return ""
     try:
-        res = requests.get(f"https://wttr.in/{city}?format=j1", timeout=3)
+        # 对城市名进行 URL 编码，防止中文导致请求失败
+        encoded_city = requests.utils.quote(city)
+        res = requests.get(f"https://wttr.in/{encoded_city}?format=j1", timeout=3)
         data = res.json()
         desc = data['current_condition'][0]['weatherDesc'][0]['value']
         temp = data['current_condition'][0]['temp_C']
@@ -234,7 +239,7 @@ def get_weather(city):
         return f"当前{city}的天气是{desc_text}，气温{temp}度。"
     except: return ""
 
-# ================= 4. 语音生成函数 =================
+# ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     clean_text = re.sub(r'[\[【]语音\s*\d+\s*s?[\]】]', '', text).strip()
     clean_text = re.sub(r'[\(（].*?[\)）]', '', clean_text).strip()
@@ -276,7 +281,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
-# ================= 5. 页面初始化与UI注入 =================
+# ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
 st.markdown("""
@@ -314,7 +319,7 @@ components.html("""
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
     if len(st.session_state.messages) == 1: 
-        hour = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).hour
+        hour = get_bj_time().hour
         if 6 <= hour < 10:
             st.session_state.messages.append({"role": "assistant", "content": "（微微一笑）早安……\n今天也要顺心如意呀~"})
         elif 23 <= hour or hour < 1:
@@ -326,6 +331,11 @@ if "affection" not in st.session_state: st.session_state.affection = load_affect
 
 st.title("📖 专属恋人 苑")
 
+# 🌟 新增：时空同步显示
+current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
+current_city = load_city() if load_city() else "未设置"
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}")
+
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
 elif aff >= 50: status_text = "❤️ 温婉相伴 (稳定期)"
@@ -333,12 +343,11 @@ elif aff >= 30: status_text = "💛 略有疏离 (平淡期)"
 else: status_text = "💔 缘尽于此 (随时分手)"
 st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
-# ================= 6. 侧边面板 =================
+# ================= 7. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("### 📖 她的私人日记")
     st.info(load_or_generate_diary())
     
-    # 🌟 强制重写日记按钮
     if st.button("🔄 强制重写今天的日记"):
         if os.path.exists(DIARY_FILE):
             os.remove(DIARY_FILE)
@@ -350,7 +359,7 @@ with st.expander("🧠 点击展开：面板与设置"):
         auto_cloud_backup(st.session_state.messages)
         
     backup_data = json.dumps({"profile": load_profile(), "chat": st.session_state.messages[1:]}, ensure_ascii=False)
-    current_time = datetime.datetime.now().strftime("%m%d_%H%M")
+    current_time = get_bj_time().strftime("%m%d_%H%M")
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
 
     st.write("---")
@@ -457,7 +466,6 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.session_state.messages[0]["content"] = new_profile_text
         st.success("设定已保存！")
         
-    # 🌟 修复：清空记忆时连日记一起清空
     if st.button("🧹 清空所有记忆（分手）"):
         st.session_state.messages = [{"role": "system", "content": current_profile_text}]
         save_memory([]); st.session_state.affection = 50; save_affection(50)
@@ -465,7 +473,7 @@ with st.expander("🧠 点击展开：面板与设置"):
             os.remove(DIARY_FILE)
         st.rerun()
 
-# ================= 7. 聊天与智能感知核心 =================
+# ================= 8. 聊天与智能感知核心 =================
 def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
@@ -489,10 +497,8 @@ def run_chat():
                         """
                         st.markdown(audio_html, unsafe_allow_html=True)
 
-    utc_now = datetime.datetime.utcnow()
-    bj_now = utc_now + datetime.timedelta(hours=8)
-    time_str = bj_now.strftime("%Y年%m月%d日 %H:%M")
-    hour = bj_now.hour
+    time_str = get_bj_time().strftime("%Y年%m月%d日 %H:%M")
+    hour = get_bj_time().hour
     
     current_profile = load_profile()
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
@@ -544,7 +550,6 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 吃醋拦截
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
         if is_jealous:
@@ -552,7 +557,6 @@ def run_chat():
             st.session_state.affection = save_affection(aff)
             st.toast("💢 苑吃醋了！好感度 -10", icon="😡")
 
-        # 魔法指令
         magic_commands = {
             "/摸摸头": "（微微低头，脸颊微红）嗯……| 别闹~",
             "/抱抱": "（轻轻环住你的腰）乖……| 让我靠一会儿。",
