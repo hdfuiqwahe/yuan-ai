@@ -135,22 +135,35 @@ def auto_compress_memory(current_profile):
         except: return current_profile
     return current_profile
 
-# 🌟 修复：基于北京时间生成日记
+# 🌟 修复：日记生成完美融合时间与天气
 def load_or_generate_diary():
-    today = get_bj_time().strftime("%Y-%m-%d") # 使用北京时间
+    today = get_bj_time().strftime("%Y-%m-%d")
     if os.path.exists(DIARY_FILE):
         with open(DIARY_FILE, "r", encoding="utf-8") as f:
             data = f.read().split("\n", 1)
             if len(data) == 2 and data[0] == today:
                 return data[1] 
     
+    # 获取当前时空状态
+    now = get_bj_time()
+    time_context = now.strftime("%Y年%m月%d日 %H:%M")
+    city = load_city() or "家里"
+    weather = get_weather(city) if load_city() else "不知道外面天气如何"
+    
     try:
-        diary_prompt = """
+        diary_prompt = f"""
         你是苑，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
         （注：这里的“宝宝”指的是你的男朋友，不是肚子里的孩子！）
-        请写一篇50字以内的私人小日记，记录你今天的心情，或者对男朋友（宝宝）想说的话。
+        
+        【当前环境信息】：
+        - 时间：{time_context}
+        - 地点：{city}
+        - 天气：{weather}
+        
+        请写一篇60字以内的私人小日记，记录你今天的心情，或者对男朋友（宝宝）想说的话。
+        要求：日记中必须自然地提及当前的时间或天气（比如“今天广州下雨了”或“现在晚上八点了”），不要像机器一样生硬地报天气。
         语气要温婉、傲娇、或者感慨生活小事。
-        绝对禁止涉及怀孕、生子、带娃等跨越太大的家庭伦理剧情！
+        绝对禁止涉及怀孕、生子、带娃等家庭伦理剧情！
         """
         res = client.chat.completions.create(
             model="deepseek-chat",
@@ -228,7 +241,6 @@ def save_quota(count):
 def get_weather(city):
     if not city: return ""
     try:
-        # 对城市名进行 URL 编码，防止中文导致请求失败
         encoded_city = requests.utils.quote(city)
         res = requests.get(f"https://wttr.in/{encoded_city}?format=j1", timeout=3)
         data = res.json()
@@ -331,7 +343,7 @@ if "affection" not in st.session_state: st.session_state.affection = load_affect
 
 st.title("📖 专属恋人 苑")
 
-# 🌟 新增：时空同步显示
+# 🌟 时空同步显示
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
 st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}")
