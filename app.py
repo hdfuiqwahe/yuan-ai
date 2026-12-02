@@ -43,9 +43,8 @@ USER_AVATAR_FILE = "user_avatar.txt"
 CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
-DIARY_FILE = "ai_diary.txt" # 🌟 新增：日记文件
+DIARY_FILE = "ai_diary.txt" 
 
-# 🌟 强化后的人设（包含了吃醋与游戏设定）
 DEFAULT_PROFILE = """
 你现在的名字叫“苑”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
@@ -94,18 +93,32 @@ def save_memory(messages):
 
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO:
+        if not silent: st.error("⚠️ 未配置 GitHub Token 或仓库名！")
         return False
     try:
         backup_data = json.dumps({"profile": load_profile(), "chat": messages}, ensure_ascii=False)
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+        
         res = requests.get(url, headers=headers)
         sha = res.json().get("sha") if res.status_code == 200 else None
-        data = {"message": "Auto backup", "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")}
+        
+        data = {
+            "message": f"Auto backup: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "content": base64.b64encode(backup_data.encode("utf-8")).decode("utf-8")
+        }
         if sha: data["sha"] = sha
-        requests.put(url, headers=headers, json=data)
-        if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
-    except: pass
+        
+        put_res = requests.put(url, headers=headers, json=data)
+        if put_res.status_code in [200, 201]:
+            if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
+            return True
+        else:
+            if not silent: st.error(f"❌ 备份失败：{put_res.status_code}")
+            return False
+    except Exception as e:
+        if not silent: st.error(f"❌ 备份出错：{e}")
+        return False
 
 def auto_compress_memory(current_profile):
     if len(current_profile) > 800: 
@@ -119,16 +132,15 @@ def auto_compress_memory(current_profile):
         except: return current_profile
     return current_profile
 
-# 🌟 新增：每天生成私人日记
+# 🌟 修复：防脑补的私人日记生成
 def load_or_generate_diary():
     today = datetime.datetime.now().strftime("%Y-%m-%d")
     if os.path.exists(DIARY_FILE):
         with open(DIARY_FILE, "r", encoding="utf-8") as f:
             data = f.read().split("\n", 1)
             if len(data) == 2 and data[0] == today:
-                return data[1] # 今天已经写过了
+                return data[1] 
     
-    # 生成新日记
     try:
         diary_prompt = """
         你是苑，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
@@ -323,10 +335,15 @@ st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
 # ================= 6. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
-    # 🌟 新增：专属私人日记
     st.write("### 📖 她的私人日记")
     st.info(load_or_generate_diary())
     
+    # 🌟 强制重写日记按钮
+    if st.button("🔄 强制重写今天的日记"):
+        if os.path.exists(DIARY_FILE):
+            os.remove(DIARY_FILE)
+        st.rerun()
+        
     st.write("---")
     st.write("**📦 核心：记忆安全**")
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
@@ -337,43 +354,60 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
 
     st.write("---")
+    
     st.write("### 🖼️ 图片上传中心")
     col_av1, col_av2 = st.columns(2)
     with col_av1:
         avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], key="ai_avatar_upload")
         if avatar_image is not None:
             save_avatar(f"data:image/png;base64,{base64.b64encode(avatar_image.getvalue()).decode('utf-8')}")
-            st.success("已更新！"); time.sleep(0.5); st.rerun()
+            st.success("她的头像已更新！")
+            time.sleep(0.5)
+            st.rerun()
     with col_av2:
         user_avatar_image = st.file_uploader("你的头像", type=["jpg", "jpeg", "png"], key="user_avatar_upload")
         if user_avatar_image is not None:
             save_user_avatar(f"data:image/png;base64,{base64.b64encode(user_avatar_image.getvalue()).decode('utf-8')}")
-            st.success("已更新！"); time.sleep(0.5); st.rerun()
+            st.success("你的头像已更新！")
+            time.sleep(0.5)
+            st.rerun()
             
     st.write("**📸 发送照片给她看**")
     if "chat_img_key" not in st.session_state:
         st.session_state.chat_img_key = str(uuid.uuid4())
-    uploaded_img = st.file_uploader("选择图片", type=["jpg", "jpeg", "png"], key=st.session_state.chat_img_key, label_visibility="collapsed")
+        
+    uploaded_img = st.file_uploader("选择一张图片发给她", type=["jpg", "jpeg", "png"], key=st.session_state.chat_img_key, label_visibility="collapsed")
 
     if uploaded_img is not None and client_vision:
         with st.spinner("苑正在看图片..."):
             try:
-                img = Image.open(uploaded_img); img.thumbnail((800, 800)) 
+                img = Image.open(uploaded_img)
+                img.thumbnail((800, 800)) 
+                
                 buffer = io.BytesIO()
-                if img.mode in ("RGBA", "P"): img = img.convert("RGB")
+                if img.mode in ("RGBA", "P"):
+                    img = img.convert("RGB")
                 img.save(buffer, format="JPEG", quality=80) 
-                img_b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
+                img_bytes = buffer.getvalue()
+                img_b64 = base64.b64encode(img_bytes).decode("utf-8")
                 
                 vision_res = client_vision.chat.completions.create(
                     model="glm-4v-flash", 
-                    messages=[{"role": "user", "content": [{"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应。"}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}]}],
+                    messages=[
+                        {"role": "user", "content": [
+                            {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
+                        ]}
+                    ],
                     temperature=1.0
                 )
                 img_response = vision_res.choices[0].message.content
+                
                 st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）"})
                 
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
                 if len(chunks) == 1: chunks = [img_response]
+                
                 for chunk in chunks:
                     current_voice_id = load_voice()
                     audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
@@ -384,44 +418,52 @@ with st.expander("🧠 点击展开：面板与设置"):
                 save_memory(st.session_state.messages)
                 st.session_state.chat_img_key = str(uuid.uuid4()) 
                 st.rerun()
-            except Exception as e: st.error(f"视觉模型报错：{e}")
+            except Exception as e:
+                st.error(f"视觉模型报错：{e}")
 
     st.write("---")
     st.write("**☁️ 天气设置**")
-    user_city_input = st.text_input("输入你的城市", value=load_city())
-    if st.button("保存城市"): save_city(user_city_input); st.success("已保存！")
+    user_city_input = st.text_input("输入你的城市（如：广州、北京）", value=load_city())
+    if st.button("保存城市"): save_city(user_city_input); st.success("城市已保存！")
 
     st.write("---")
     st.write("**🎧 沉浸模式**")
-    disable_auto = st.toggle("暂停自动刷新（防语音打断）", value=False)
+    disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
     
     st.write("---")
     st.write("**🎙️ 声音与恢复**")
-    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (低音)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (高音)": "zh-CN-XiaoyiNeural_high"}
+    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
     current_voice = load_voice()
     if current_voice not in voice_options.values(): current_voice = "zh-CN-XiaoxiaoNeural"
     current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
-    selected_voice_name = st.selectbox("选择声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
-    if st.button("保存声音"): save_voice(voice_options[selected_voice_name]); st.success("已更换！")
+    selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
+    selected_voice_id = voice_options[selected_voice_name]
+    if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
-    uploaded_file = st.file_uploader("上传 json 恢复记忆", type=["json"], key="mem_restore")
+    uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
         try:
             data = json.load(uploaded_file)
             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
             st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
-            save_memory(st.session_state.messages); st.success("恢复成功！"); time.sleep(1); st.rerun()
-        except: st.error("文件错误")
+            save_memory(st.session_state.messages); st.success("记忆恢复成功！"); time.sleep(1); st.rerun()
+        except Exception: st.error("文件格式错误")
 
     st.write("---")
-    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=load_profile(), height=200)
+    current_profile_text = load_profile()
+    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=200)
     if st.button("保存设定"):
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
         st.session_state.messages[0]["content"] = new_profile_text
         st.success("设定已保存！")
+        
+    # 🌟 修复：清空记忆时连日记一起清空
     if st.button("🧹 清空所有记忆（分手）"):
-        st.session_state.messages = [{"role": "system", "content": load_profile()}]
-        save_memory([]); st.session_state.affection = 50; save_affection(50); st.rerun()
+        st.session_state.messages = [{"role": "system", "content": current_profile_text}]
+        save_memory([]); st.session_state.affection = 50; save_affection(50)
+        if os.path.exists(DIARY_FILE):
+            os.remove(DIARY_FILE)
+        st.rerun()
 
 # ================= 7. 聊天与智能感知核心 =================
 def run_chat():
@@ -455,22 +497,19 @@ def run_chat():
     current_profile = load_profile()
     sys_prompt = current_profile + f"\n【当前现实时间】：{time_str}。"
     
-    # 好感度影响
     aff = st.session_state.affection
     if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：热恋期，情意绵绵。"
     elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：非常冷淡，回复极短。"
     
     if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：深夜了！温声细语地哄宝宝去睡觉。"
     
-    # 天气感知
     user_city = load_city()
-    if user_city: 
-        weather_info = get_weather(user_city)
-        if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。最多提1次，禁止复读！"
+    weather_info = ""  
+    if user_city: weather_info = get_weather(user_city)
+    if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。最多提1次，禁止复读！"
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 主动发消息逻辑
     quota = load_quota()
     if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
         if 1 <= hour < 6:
@@ -484,13 +523,16 @@ def run_chat():
             try:
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
+                
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
                 for chunk in chunks:
-                    audio_b64, dur = generate_audio_base64(chunk, load_voice())
+                    current_voice_id = load_voice()
+                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
                     new_msg = {"role": "assistant", "content": chunk}
                     if audio_b64: new_msg["audio"] = audio_b64
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
+                    
                 st.session_state.last_interaction = time.time()
                 save_quota(quota + 1) 
             except Exception: pass
@@ -498,12 +540,11 @@ def run_chat():
         else:
             st.session_state.proactive_busy = False
 
-    # 用户输入
-    if prompt := st.chat_input("给 苑 发消息... (可点输入法麦克风发语音)"):
+    if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 🌟 新增：吃醋系统拦截
+        # 吃醋拦截
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
         if is_jealous:
@@ -511,7 +552,7 @@ def run_chat():
             st.session_state.affection = save_affection(aff)
             st.toast("💢 苑吃醋了！好感度 -10", icon="😡")
 
-        # 🌟 新增：专属小游戏拦截
+        # 魔法指令
         magic_commands = {
             "/摸摸头": "（微微低头，脸颊微红）嗯……| 别闹~",
             "/抱抱": "（轻轻环住你的腰）乖……| 让我靠一会儿。",
@@ -526,16 +567,16 @@ def run_chat():
             
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             for chunk in chunks:
-                audio_b64, duration = generate_audio_base64(chunk, load_voice(), custom_rate="-20%", custom_pitch="-10Hz")
+                current_voice_id = load_voice()
+                audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk}
-                if audio_b64: new_msg["audio"] = audio_b64
+                if audio_base64: new_msg["audio"] = audio_base64
                 st.session_state.messages.append({"role": "user", "content": prompt})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
             
         else:
-            # 正常聊天逻辑
             aff = st.session_state.affection
             if any(word in prompt for word in ["喜欢", "爱", "亲亲", "抱抱", "乖", "宝贝", "好看", "可爱"]): aff += 2
             if any(word in prompt for word in ["讨厌", "滚", "烦", "闭嘴", "分手", "丑", "笨蛋"]): aff -= 5
@@ -549,7 +590,6 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    # 如果吃醋了，强塞指令
                     context_messages = st.session_state.messages[:1] + st.session_state.messages[-20:]
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
@@ -571,9 +611,10 @@ def run_chat():
                     message_placeholder.empty()
                     
                     for chunk in chunks:
-                        audio_b64, duration = generate_audio_base64(chunk, load_voice())
+                        current_voice_id = load_voice()
+                        audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
                         new_msg = {"role": "assistant", "content": chunk}
-                        if audio_b64: new_msg["audio"] = audio_b64
+                        if audio_base64: new_msg["audio"] = audio_base64
                         st.session_state.messages.append(new_msg)
                     
                     save_memory(st.session_state.messages)
@@ -588,7 +629,10 @@ def run_chat():
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                                 
                 except Exception:
+                    if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
+                        st.session_state.messages.pop() 
                     fallback_msg = "（揉了揉眉心）方才走神了……"
+                    message_placeholder.markdown(fallback_msg)
                     st.session_state.messages.append({"role": "assistant", "content": fallback_msg})
                     save_memory(st.session_state.messages)
             
