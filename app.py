@@ -125,6 +125,13 @@ def auto_cloud_backup(messages, silent=False):
         return False
 
 def auto_compress_memory(current_profile):
+    # 🌟 终极防丢锁：如果发现核心人设丢了，强行把出厂设置补在前面！
+    if "你现在的名字叫“苑”" not in current_profile:
+        memory_part = ""
+        if "【长期记忆】" in current_profile:
+            memory_part = "【长期记忆】" + current_profile.split("【长期记忆】")[-1]
+        current_profile = DEFAULT_PROFILE + "\n" + memory_part
+
     if len(current_profile) > 800: 
         try:
             if "【长期记忆】" in current_profile:
@@ -132,7 +139,7 @@ def auto_compress_memory(current_profile):
                 core_persona = parts[0]  
                 memory_part = parts[1]   
                 
-                compress_prompt = f"请将以下恋爱记忆总结成3句以内的话，保留最温馨、最重要的细节，用逗号隔开：\n{memory_part}"
+                compress_prompt = f"你是记忆整理助手。请将以下恋爱记忆进行去重和精简，提取最温馨的细节，控制在3句话以内，用逗号隔开：\n{memory_part}"
                 res = client.chat.completions.create(
                     model="deepseek-chat",
                     messages=[{"role": "user", "content": compress_prompt}],
@@ -263,17 +270,12 @@ def get_weather(city):
 
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
-    # 1. 剔除完整的动作描写
     clean_text = re.sub(r'[\(（].*?[\)）]', '', text).strip()
-    # 2. 绝杀残缺括号
     clean_text = re.sub(r'[\(（].*', '', clean_text).strip()
-    
-    # 3. 剔除表情包
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
     clean_text = re.sub(r'[\U00010000-\U0010ffff]', '', clean_text).strip()
     clean_text = re.sub(r'^[，。……、,.\s]+', '', clean_text).strip()
     
-    # 4. 剔除纯标点或过短文本
     if len(clean_text) < 4 or all(c in "，。？！,.?!" for c in clean_text): 
         return None, 0
     
@@ -647,7 +649,6 @@ def run_chat():
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
-                    # 加大 token 上限，防止话没说完被截断
                     response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
                     
                     for chunk in response:
@@ -657,19 +658,13 @@ def run_chat():
                     
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
-                    # 🌟 修复：优先用换行和竖线切分。如果模型输出全是逗号，不切分！
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
-                    
-                    # 如果没有竖线，只有极少数情况才按句号问号切分，绝不按逗号切
                     if len(chunks) == 1:
                         chunks = [c.strip() for c in re.split(r'(?<=[。？！?!])', full_response) if c.strip()]
                     
-                    # 🌟 核心防报错：如果切出来的句子里面没有实质性的汉字（比如只有“叹气”），直接丢掉这句！
                     valid_chunks = []
                     for c in chunks:
-                        # 剔除括号后，看还剩几个字
                         text_only = re.sub(r'[\(（].*?[\)）]', '', c).strip()
-                        # 如果有超过3个字的纯文字，或者有引号，才算有效台词
                         if len(text_only) >= 3 or "“" in c or "”" in c:
                             valid_chunks.append(c)
                     
