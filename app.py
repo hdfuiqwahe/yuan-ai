@@ -90,7 +90,11 @@ def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
-            clean_messages.append({"role": msg["role"], "content": msg["content"]})
+            # 保存时剥离庞大的 audio 字段，防止本地文件过大卡顿
+            clean_msg = {"role": msg["role"], "content": msg["content"]}
+            if "time" in msg: clean_msg["time"] = msg["time"]
+            clean_messages.append(clean_msg)
+            
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(clean_messages[-300:], f, ensure_ascii=False, indent=2)
     
@@ -134,7 +138,6 @@ def auto_compress_memory(current_profile, new_memory=""):
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
     if new_memory:
-        # 1. 强制净化新记忆：去掉任何可能自带的标题和首尾空格
         new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
         
         if "【长期记忆】" in current_profile:
@@ -142,7 +145,6 @@ def auto_compress_memory(current_profile, new_memory=""):
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
             
-            # 同样净化旧记忆
             old_memory = old_memory.replace("：", "").replace(":", "").strip()
             
             if old_memory:
@@ -150,22 +152,19 @@ def auto_compress_memory(current_profile, new_memory=""):
             else:
                 combined_memory = new_memory
                 
-            # 2. 如果记忆太长，强制让 AI 真正去重压缩
             if len(combined_memory) > 200:
                 try:
-                    compress_prompt = f"请阅读以下恋爱记忆，去掉重复表达（比如反复说猜拳），提取最关键的具体事件（如时间、地点、宝宝说的话），精简到60字以内。绝对不能带有任何标题！直接输出结果：\n{combined_memory}"
+                    compress_prompt = f"请阅读以下恋爱记忆，去掉重复表达，提取最关键的具体事件，精简到60字以内。绝对不能带有任何标题！直接输出结果：\n{combined_memory}"
                     res = client.chat.completions.create(
                         model="deepseek-chat",
                         messages=[{"role": "user", "content": compress_prompt}],
                         max_tokens=100
                     )
                     combined_memory = res.choices[0].message.content.strip()
-                    # 再净化一次 AI 的返回结果
                     combined_memory = combined_memory.replace("【长期记忆】", "").lstrip(":：\n ")
                 except:
                     pass
             
-            # 3. 用绝对干净的格式拼接
             return core_persona + "\n\n【长期记忆】：\n" + combined_memory
         else:
             return current_profile + "\n\n【长期记忆】：\n" + new_memory
@@ -377,7 +376,10 @@ if "last_interaction" not in st.session_state: st.session_state.last_interaction
 if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = False
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
 if "playing_game" not in st.session_state: st.session_state.playing_game = False 
-if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 # 🌟 初始化对话轮数计数器
+if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 
+
+# 历史记录分页初始化
+if "history_page" not in st.session_state: st.session_state.history_page = 0
 
 st.title("📖 专属恋人 苑")
 
@@ -403,6 +405,44 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.rerun()
         
     st.write("---")
+    
+    # 🌟 新增：历史记录回看模块
+    st.write("### 📜 历史聊天记录回看")
+    chat_history = st.session_state.messages[1:]  # 排除 system
+    total_msgs = len(chat_history)
+    page_size = 20
+    total_pages = max(1, (total_msgs + page_size - 1) // page_size)
+    
+    # 防止页码越界
+    if st.session_state.history_page >= total_pages: st.session_state.history_page = total_pages - 1
+    if st.session_state.history_page < 0: st.session_state.history_page = 0
+        
+    col_h1, col_h2, col_h3 = st.columns([1, 2, 1])
+    with col_h1:
+        if st.button("⬅️ 上一页") and st.session_state.history_page > 0:
+            st.session_state.history_page -= 1
+            st.rerun()
+    with col_h2:
+        st.write(f"<div style='text-align: center;'>第 {st.session_state.history_page + 1} / {total_pages} 页</div>", unsafe_allow_html=True)
+    with col_h3:
+        if st.button("下一页 ➡️") and st.session_state.history_page < total_pages - 1:
+            st.session_state.history_page += 1
+            st.rerun()
+            
+    start_idx = st.session_state.history_page * page_size
+    end_idx = start_idx + page_size
+    page_msgs = chat_history[start_idx:end_idx]
+    
+    # 使用固定高度的滚动容器渲染，防止卡顿
+    history_container = st.container(height=300)
+    with history_container:
+        for msg in page_msgs:
+            role = msg["role"]
+            content = msg["content"]
+            with st.chat_message(role):
+                st.markdown(content)
+    st.write("---")
+    
     st.write("**📦 核心：记忆安全**")
     if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
         auto_cloud_backup(st.session_state.messages)
@@ -525,7 +565,6 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     current_profile_text = load_profile()
-    # 🌟 修复：让左侧文本框实时读取最新文件，不再显示旧缓存
     new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=350, key="profile_editor")
     if st.button("保存设定"):
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
@@ -544,7 +583,8 @@ def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
     
-    display_msgs = st.session_state.messages[-8:] if len(st.session_state.messages) > 8 else st.session_state.messages
+    # 🌟 优化：主界面展示最近 15 条，保证不卡且流畅
+    display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
     latest_idx = len(st.session_state.messages) - 1
 
     for idx, msg in enumerate(display_msgs):
@@ -620,7 +660,6 @@ def run_chat():
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
-        # 🌟 修复：增加精准的对话轮数计数器
         st.session_state.user_msg_count += 1
         
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
@@ -665,12 +704,12 @@ def run_chat():
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             now_str = get_bj_time().strftime("%m-%d %H:%M")
-            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
             for chunk in chunks:
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
+                st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
@@ -728,7 +767,6 @@ def run_chat():
                     
                     save_memory(st.session_state.messages)
 
-                    # 🌟 核心修复：使用 user_msg_count 计数，聊满 4 个来回必定更新并强制刷新页面！
                     if st.session_state.user_msg_count % 4 == 0:
                         learn_prompt = "请阅读以上聊天记录，用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为你的长期记忆（例如：'宝宝今天工作很辛苦'）。只输出这句话，不要输出其他废话。"
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
@@ -739,7 +777,7 @@ def run_chat():
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                             st.toast("💾 记忆更新成功！", icon="📖")
                             time.sleep(1)
-                            st.rerun() # 强制刷新网页，让左侧的框框立刻显示新记忆
+                            st.rerun() 
                                 
                 except Exception:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
