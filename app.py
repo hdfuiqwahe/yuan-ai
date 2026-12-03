@@ -330,6 +330,7 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
 # ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
+# 🌟 修复：清理了重复的 CSS，彻底解决输入框变淡看不清的问题
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
@@ -346,7 +347,8 @@ st.markdown("""
         margin-bottom: 10px !important;
     }
     [data-testid="stChatInput"] {
-        background-color: rgba(255, 255, 255, 0.8) !important;
+        background-color: rgba(255, 255, 255, 0.98) !important; /* 调亮到 98% 不透明 */
+        border: 2px solid #e0c3fc !important; /* 加个淡紫色边框，防变淡 */
         border-radius: 20px !important;
     }
 </style>
@@ -618,7 +620,7 @@ def run_chat():
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 🌟 核心修复：解决死循环闪白！
+    # 🌟 修复：解决死循环闪白！
     quota = load_quota()
     current_time_val = time.time()
     if current_time_val - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
@@ -771,7 +773,6 @@ def run_chat():
                             updated_profile = auto_compress_memory(current_profile, new_memory) 
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
                             st.toast("💾 记忆更新成功！", icon="📖")
-                            time.sleep(1)
                             st.rerun() 
                                 
                 except Exception:
