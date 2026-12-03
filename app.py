@@ -7,8 +7,6 @@ from openai import OpenAI
 import time
 import json
 import datetime
-import edge_tts
-import asyncio
 import base64
 import re
 import uuid
@@ -17,6 +15,9 @@ from PIL import Image
 import io           
 import random 
 
+# 🌟 恢复语音所需的库
+import edge_tts
+import asyncio
 import nest_asyncio
 nest_asyncio.apply()
 
@@ -286,6 +287,10 @@ def get_weather(city):
 
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
+    # 如果总开关关闭，直接返回 None，不消耗任何性能
+    if not st.session_state.get("voice_enabled", True):
+        return None, 0
+
     clean_text = re.sub(r'[\(（].*?[\)）]', '', text).strip()
     clean_text = re.sub(r'[\(（].*', '', clean_text).strip()
     clean_text = re.sub(r'\[.*?\]', '', clean_text).strip()
@@ -330,7 +335,6 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
 # ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
 
-# 🌟 修复：清理了重复的 CSS，彻底解决输入框变淡看不清的问题
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
@@ -347,8 +351,8 @@ st.markdown("""
         margin-bottom: 10px !important;
     }
     [data-testid="stChatInput"] {
-        background-color: rgba(255, 255, 255, 0.98) !important; /* 调亮到 98% 不透明 */
-        border: 2px solid #e0c3fc !important; /* 加个淡紫色边框，防变淡 */
+        background-color: rgba(255, 255, 255, 0.98) !important; 
+        border: 2px solid #e0c3fc !important; 
         border-radius: 20px !important;
     }
 </style>
@@ -363,6 +367,10 @@ components.html("""
     });
 </script>
 """, height=0)
+
+# 🌟 初始化语音开关状态
+if "voice_enabled" not in st.session_state:
+    st.session_state.voice_enabled = True
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
@@ -403,6 +411,21 @@ with st.expander("🧠 点击展开：面板与设置"):
             os.remove(DIARY_FILE)
         st.rerun()
         
+    st.write("---")
+    
+    # 🌟 语音开关控制台
+    st.write("**🎙️ 语音控制台**")
+    st.session_state.voice_enabled = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
+    
+    if st.session_state.voice_enabled:
+        voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
+        current_voice = load_voice()
+        if current_voice not in voice_options.values(): current_voice = "zh-CN-XiaoxiaoNeural"
+        current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
+        selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
+        selected_voice_id = voice_options[selected_voice_name]
+        if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
+    
     st.write("---")
     
     st.write("### 📜 历史聊天记录回看")
@@ -515,8 +538,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                 if len(chunks) == 1: chunks = [img_response]
                 
                 for chunk in chunks:
-                    current_voice_id = load_voice()
-                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
+                    audio_b64, dur = generate_audio_base64(chunk, load_voice())
                     new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                     if audio_b64: new_msg["audio"] = audio_b64
                     st.session_state.messages.append(new_msg)
@@ -534,17 +556,9 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎧 沉浸模式**")
-    disable_auto = st.toggle("开启后暂停自动刷新（防语音打断）", value=False)
+    disable_auto = st.toggle("开启后暂停自动刷新", value=False)
     
     st.write("---")
-    st.write("**🎙️ 声音与恢复**")
-    voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
-    current_voice = load_voice()
-    if current_voice not in voice_options.values(): current_voice = "zh-CN-XiaoxiaoNeural"
-    current_voice_name = next((k for k, v in voice_options.items() if v == current_voice), "温柔知性 (晓晓)")
-    selected_voice_name = st.selectbox("选择她的声音", list(voice_options.keys()), index=list(voice_options.keys()).index(current_voice_name))
-    selected_voice_id = voice_options[selected_voice_name]
-    if st.button("保存声音"): save_voice(selected_voice_id); st.success("已更换！")
     
     uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
@@ -590,7 +604,8 @@ def run_chat():
                     st.caption(f"🕒 {msg['time']}")
                 
                 st.markdown(msg["content"])
-                if msg.get("audio"):
+                # 只有当语音开启且有音频时才渲染播放条
+                if st.session_state.voice_enabled and msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
                         audio_html = f"""
@@ -620,11 +635,9 @@ def run_chat():
             
     st.session_state.messages[0]["content"] = sys_prompt
 
-    # 🌟 修复：解决死循环闪白！
     quota = load_quota()
     current_time_val = time.time()
     if current_time_val - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
-        # 1. 无论后续是否报错，立刻锁定时间，阻断下一次触发
         st.session_state.last_interaction = current_time_val
         st.session_state.proactive_busy = True
         
@@ -640,8 +653,7 @@ def run_chat():
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
                 now_str = get_bj_time().strftime("%m-%d %H:%M")
                 for chunk in chunks:
-                    current_voice_id = load_voice()
-                    audio_b64, dur = generate_audio_base64(chunk, current_voice_id)
+                    audio_b64, dur = generate_audio_base64(chunk, load_voice())
                     new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                     if audio_b64: new_msg["audio"] = audio_b64
                     st.session_state.messages.append(new_msg)
@@ -649,9 +661,9 @@ def run_chat():
                     
                 save_quota(quota + 1) 
             except Exception: 
-                pass # 报错也不管，时间已经重置，绝不会再疯狂闪白
+                pass
         st.session_state.proactive_busy = False
-        st.rerun() # 只触发一次刷新
+        st.rerun() 
 
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
@@ -702,8 +714,7 @@ def run_chat():
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             now_str = get_bj_time().strftime("%m-%d %H:%M")
             for chunk in chunks:
-                current_voice_id = load_voice()
-                audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
+                audio_base64, duration = generate_audio_base64(chunk, load_voice(), custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
                 st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
@@ -756,8 +767,7 @@ def run_chat():
                     message_placeholder.empty()
                     
                     for chunk in valid_chunks:
-                        current_voice_id = load_voice()
-                        audio_base64, duration = generate_audio_base64(chunk, current_voice_id)
+                        audio_base64, duration = generate_audio_base64(chunk, load_voice())
                         new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                         if audio_base64: new_msg["audio"] = audio_base64
                         st.session_state.messages.append(new_msg)
