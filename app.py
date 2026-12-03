@@ -134,28 +134,38 @@ def auto_compress_memory(current_profile, new_memory=""):
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
     if new_memory:
+        # 1. 强制净化新记忆：去掉任何可能自带的标题和首尾空格
+        new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
+        
         if "【长期记忆】" in current_profile:
             parts = current_profile.split("【长期记忆】", 1)
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
+            
+            # 同样净化旧记忆
+            old_memory = old_memory.replace("：", "").replace(":", "").strip()
             
             if old_memory:
                 combined_memory = old_memory + "，" + new_memory
             else:
                 combined_memory = new_memory
                 
-            if len(combined_memory) > 300:
+            # 2. 如果记忆太长，强制让 AI 真正去重压缩
+            if len(combined_memory) > 200:
                 try:
-                    compress_prompt = f"你是记忆整理助手。请将以下恋爱记忆进行去重和精简，保留最温馨的细节，压缩到100字以内：\n{combined_memory}"
+                    compress_prompt = f"请阅读以下恋爱记忆，去掉重复表达（比如反复说猜拳），提取最关键的具体事件（如时间、地点、宝宝说的话），精简到60字以内。绝对不能带有任何标题！直接输出结果：\n{combined_memory}"
                     res = client.chat.completions.create(
                         model="deepseek-chat",
                         messages=[{"role": "user", "content": compress_prompt}],
-                        max_tokens=150
+                        max_tokens=100
                     )
                     combined_memory = res.choices[0].message.content.strip()
+                    # 再净化一次 AI 的返回结果
+                    combined_memory = combined_memory.replace("【长期记忆】", "").lstrip(":：\n ")
                 except:
                     pass
             
+            # 3. 用绝对干净的格式拼接
             return core_persona + "\n\n【长期记忆】：\n" + combined_memory
         else:
             return current_profile + "\n\n【长期记忆】：\n" + new_memory
@@ -516,7 +526,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     current_profile_text = load_profile()
     # 🌟 修复：让左侧文本框实时读取最新文件，不再显示旧缓存
-    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=200, key="profile_editor")
+    new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=350, key="profile_editor")
     if st.button("保存设定"):
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
         st.session_state.messages[0]["content"] = new_profile_text
@@ -655,12 +665,12 @@ def run_chat():
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             now_str = get_bj_time().strftime("%m-%d %H:%M")
+            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
             for chunk in chunks:
                 current_voice_id = load_voice()
                 audio_base64, duration = generate_audio_base64(chunk, current_voice_id, custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
-                st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
