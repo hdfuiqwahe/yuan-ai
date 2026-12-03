@@ -90,7 +90,6 @@ def save_memory(messages):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
-            # 保存时剥离庞大的 audio 字段，防止本地文件过大卡顿
             clean_msg = {"role": msg["role"], "content": msg["content"]}
             if "time" in msg: clean_msg["time"] = msg["time"]
             clean_messages.append(clean_msg)
@@ -377,8 +376,6 @@ if "proactive_busy" not in st.session_state: st.session_state.proactive_busy = F
 if "affection" not in st.session_state: st.session_state.affection = load_affection()
 if "playing_game" not in st.session_state: st.session_state.playing_game = False 
 if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 
-
-# 历史记录分页初始化
 if "history_page" not in st.session_state: st.session_state.history_page = 0
 
 st.title("📖 专属恋人 苑")
@@ -406,14 +403,12 @@ with st.expander("🧠 点击展开：面板与设置"):
         
     st.write("---")
     
-    # 🌟 新增：历史记录回看模块
     st.write("### 📜 历史聊天记录回看")
-    chat_history = st.session_state.messages[1:]  # 排除 system
+    chat_history = st.session_state.messages[1:]
     total_msgs = len(chat_history)
     page_size = 20
     total_pages = max(1, (total_msgs + page_size - 1) // page_size)
     
-    # 防止页码越界
     if st.session_state.history_page >= total_pages: st.session_state.history_page = total_pages - 1
     if st.session_state.history_page < 0: st.session_state.history_page = 0
         
@@ -433,7 +428,6 @@ with st.expander("🧠 点击展开：面板与设置"):
     end_idx = start_idx + page_size
     page_msgs = chat_history[start_idx:end_idx]
     
-    # 使用固定高度的滚动容器渲染，防止卡顿
     history_container = st.container(height=300)
     with history_container:
         for msg in page_msgs:
@@ -583,7 +577,6 @@ def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
     
-    # 🌟 优化：主界面展示最近 15 条，保证不卡且流畅
     display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
     latest_idx = len(st.session_state.messages) - 1
 
@@ -625,12 +618,15 @@ def run_chat():
             
     st.session_state.messages[0]["content"] = sys_prompt
 
+    # 🌟 核心修复：解决死循环闪白！
     quota = load_quota()
-    if time.time() - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
-        if 1 <= hour < 6:
-            pass 
-        elif quota < 200: 
-            st.session_state.proactive_busy = True
+    current_time_val = time.time()
+    if current_time_val - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
+        # 1. 无论后续是否报错，立刻锁定时间，阻断下一次触发
+        st.session_state.last_interaction = current_time_val
+        st.session_state.proactive_busy = True
+        
+        if not (1 <= hour < 6) and quota < 200:
             trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-60:] 
@@ -649,12 +645,11 @@ def run_chat():
                     st.session_state.messages.append(new_msg)
                     save_memory(st.session_state.messages)
                     
-                st.session_state.last_interaction = time.time()
                 save_quota(quota + 1) 
-            except Exception: pass
-            st.session_state.proactive_busy = False
-        else:
-            st.session_state.proactive_busy = False
+            except Exception: 
+                pass # 报错也不管，时间已经重置，绝不会再疯狂闪白
+        st.session_state.proactive_busy = False
+        st.rerun() # 只触发一次刷新
 
     if prompt := st.chat_input("给 苑 发消息..."):
         st.session_state.last_interaction = time.time()
