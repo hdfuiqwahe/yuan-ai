@@ -48,6 +48,7 @@ USER_AVATAR_FILE = "user_avatar.txt"
 CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
+SETTINGS_FILE = "settings.json"
 DIARY_FILE = "ai_diary.txt" 
 
 DEFAULT_PROFILE = """
@@ -106,7 +107,8 @@ def auto_cloud_backup(messages, silent=False):
         backup_data = json.dumps({
             "profile": load_profile(), 
             "chat": messages,
-            "affection": st.session_state.get("affection", 50)
+            "affection": st.session_state.get("affection", 50),
+            "settings": load_settings()
         }, ensure_ascii=False)
         
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
@@ -284,6 +286,26 @@ def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
+# 🌟 设置落盘：刷新页面 / 重开浏览器 / 换设备回来，开关都还在
+def load_settings():
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+def save_settings(**kwargs):
+    data = load_settings()
+    data.update(kwargs)
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
 @st.cache_data(ttl=3600)
 def get_weather(city):
     if not city: return ""
@@ -380,8 +402,14 @@ components.html("""
 </script>
 """, height=0)
 
+_SAVED = load_settings()
+
 if "voice_enabled" not in st.session_state:
-    st.session_state.voice_enabled = True
+    st.session_state.voice_enabled = bool(_SAVED.get("voice_enabled", True))
+if "disable_auto" not in st.session_state:
+    st.session_state.disable_auto = bool(_SAVED.get("disable_auto", False))
+
+disable_auto = st.session_state.disable_auto
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
@@ -425,7 +453,10 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     
     st.write("**🎙️ 语音控制台**")
-    st.session_state.voice_enabled = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
+    voice_now = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
+    if voice_now != st.session_state.voice_enabled:
+        st.session_state.voice_enabled = voice_now
+        save_settings(voice_enabled=voice_now)
     
     if st.session_state.voice_enabled:
         voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
@@ -483,6 +514,7 @@ with st.expander("🧠 点击展开：面板与设置"):
         "profile": load_profile(), 
         "chat": st.session_state.messages[1:],
         "affection": st.session_state.affection,
+        "settings": load_settings(),
         "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
         "last_chat_time": last_chat_time,
         "last_chat_text": last_chat_text
@@ -566,7 +598,11 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎧 沉浸模式**")
-    disable_auto = st.toggle("开启后暂停自动刷新", value=False)
+    disable_auto_now = st.toggle("开启后暂停自动刷新", value=st.session_state.disable_auto)
+    if disable_auto_now != st.session_state.disable_auto:
+        st.session_state.disable_auto = disable_auto_now
+        save_settings(disable_auto=disable_auto_now)
+    disable_auto = st.session_state.disable_auto
     
     st.write("---")
     
@@ -579,7 +615,12 @@ with st.expander("🧠 点击展开：面板与设置"):
             
             if "affection" in data:
                 st.session_state.affection = save_affection(data["affection"])
-                
+
+            if isinstance(data.get("settings"), dict):
+                save_settings(**data["settings"])
+                st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
+                st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
+
             save_memory(st.session_state.messages); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
 
