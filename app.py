@@ -138,6 +138,8 @@ def auto_compress_memory(current_profile, new_memory=""):
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
     if new_memory:
+        # 🌟 第一重清洗：把 AI 可能自带的序号（如 1. 1、 (1) 等）全部干掉，只留纯文本
+        new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
         new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
         
         if "【长期记忆】" in current_profile:
@@ -145,18 +147,22 @@ def auto_compress_memory(current_profile, new_memory=""):
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
             
-            # 提取现有记忆的最后一条序号
+            # 提取现有记忆里的所有非空行
             lines = [line.strip() for line in old_memory.split('\n') if line.strip()]
+            
+            # 🌟 第二重清洗：从后往前找，找到真正的最后一个带数字的行，算出下一个序号
             next_num = 1
             if lines:
-                last_line = lines[-1]
-                match = re.match(r'^(\d+)\.', last_line)
-                if match:
-                    next_num = int(match.group(1)) + 1
+                for line in reversed(lines):
+                    match = re.match(r'^(\d+)\.', line)
+                    if match:
+                        next_num = int(match.group(1)) + 1
+                        break
             
-            # 把新记忆强行加上序号，并换行追加到末尾
+            # 把新记忆加上干净的序号
             new_entry = f"{next_num}. {new_memory}"
             
+            # 拼接
             if lines:
                 combined_memory = "\n".join(lines) + "\n" + new_entry
             else:
@@ -706,11 +712,11 @@ def run_chat():
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             now_str = get_bj_time().strftime("%m-%d %H:%M")
+            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
             for chunk in chunks:
                 audio_base64, duration = generate_audio_base64(chunk, load_voice(), custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
-                st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
@@ -770,15 +776,14 @@ def run_chat():
                     # 🌟 核心修改：提炼提示词强化，要求必须保留所有名字和细节，不许合并
                     if st.session_state.user_msg_count % 4 == 0:
                         learn_prompt = """
-                        请阅读以上聊天记录，提炼刚才聊到的【重要事件、名字或新喜好】，作为你的长期记忆。
-                        【强制要求】：
-                        1. 必须保留所有出现的名字（如叶梓苑、叶梓轩）。
-                        2. 必须保留所有核心承诺（如一生一世在一起）。
-                        3. 不要概括！不要合并！提取出的每件事必须单独成句。
-                        只输出提炼的内容，不要输出其他废话。
+                        请阅读聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
+                        【死命令】：
+                        1. 必须包含人名（如叶梓苑、叶梓轩）和具体的约定。
+                        2. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
+                        3. 只输出一句话，不要带序号。
                         """
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
-                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=80)
+                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
                             updated_profile = auto_compress_memory(current_profile, new_memory) 
