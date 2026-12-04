@@ -143,48 +143,47 @@ def sanitize_memory(text):
     text = text.replace("叶梓苑", "苑").replace("叶梓轩", "宝宝")
     return text.strip()
 
-# 🌟 核心修改：强制格式化为带序号的条目，且绝不自动合并删减！
+# 🌟 把【长期记忆】段落解析成干净条目：吃掉残留冒号、丢掉纯标点行、去重
+def parse_memory_entries(profile):
+    if "【长期记忆】" not in profile:
+        return []
+    tail = profile.split("【长期记忆】", 1)[1]
+    # 关键：这里的“】：”是每次追加记忆时被当成一行留下来的残渣，
+    # 不 lstrip 掉它，就会一轮多一行“：”，越攒越多
+    tail = tail.lstrip("】：: \n\t")
+    entries = []
+    for line in tail.split("\n"):
+        line = sanitize_memory(line).strip()
+        # 只剩标点（比如孤零零的“：”）的行直接丢
+        if not re.search(r"[\u4e00-\u9fa5A-Za-z0-9]", line):
+            continue
+        line = re.sub(r'^\d+\s*[\.\、\)]\s*', '', line).strip()
+        if line and line not in entries:
+            entries.append(line)
+    return entries
+
+# 🌟 重建整份人设：固定在 1./2./3. 顺序编号，永远不会有空行和冒号残渣
+def rebuild_profile(profile, extra_entry=""):
+    core = profile.split("【长期记忆】", 1)[0].strip() if "【长期记忆】" in profile else profile.strip()
+    entries = parse_memory_entries(profile)
+    if extra_entry and extra_entry not in entries:
+        entries.append(extra_entry)
+    if not entries:
+        return core
+    body = "\n".join(f"{i}. {t}" for i, t in enumerate(entries, 1))
+    return core + "\n\n【长期记忆】：\n" + body
+
 def auto_compress_memory(current_profile, new_memory=""):
     if "你现在的名字叫“苑”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
-    
+
+    clean = ""
     if new_memory:
-        # 🌟 第一重清洗：把 AI 可能自带的序号（如 1. 1、 (1) 等）全部干掉，只留纯文本
-        new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
-        new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
-        new_memory = sanitize_memory(new_memory)
-        
-        if "【长期记忆】" in current_profile:
-            parts = current_profile.split("【长期记忆】", 1)
-            core_persona = parts[0].strip()
-            old_memory = parts[1].strip()
-            
-            # 提取现有记忆里的所有非空行
-            lines = [sanitize_memory(line) for line in old_memory.split('\n') if line.strip()]
-            
-            # 🌟 第二重清洗：从后往前找，找到真正的最后一个带数字的行，算出下一个序号
-            next_num = 1
-            if lines:
-                for line in reversed(lines):
-                    match = re.match(r'^(\d+)\.', line)
-                    if match:
-                        next_num = int(match.group(1)) + 1
-                        break
-            
-            # 把新记忆加上干净的序号
-            new_entry = f"{next_num}. {new_memory}"
-            
-            # 拼接
-            if lines:
-                combined_memory = "\n".join(lines) + "\n" + new_entry
-            else:
-                combined_memory = new_entry
-                
-            return core_persona + "\n\n【长期记忆】：\n" + combined_memory
-        else:
-            return current_profile + "\n\n【长期记忆】：\n1. " + new_memory
-            
-    return current_profile
+        clean = re.sub(r'^\d+\s*[\.\、\)]\s*', '', new_memory).strip()
+        clean = clean.replace("【长期记忆】", "").replace("长期记忆", "").strip()
+        clean = sanitize_memory(clean).strip(" ：:")
+
+    return rebuild_profile(current_profile, clean)
 
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
@@ -635,12 +634,12 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.session_state.messages[0]["content"] = new_profile_text
         st.success("设定已保存！")
 
-    if st.button("🧹 修正记忆里的错误人名"):
-        fixed_profile = sanitize_memory(load_profile())
+    if st.button("🧹 整理记忆（清冒号 / 去重 / 重新编号）"):
+        fixed_profile = rebuild_profile(load_profile())
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(fixed_profile)
         st.session_state.messages[0]["content"] = fixed_profile
         st.session_state["_reset_profile_editor"] = True
-        st.toast("已把记忆里的全名改回「苑 / 宝宝」")
+        st.toast("记忆已整理：冒号残渣清除、条目去重、重新编号")
         st.rerun()
         
     if st.button("🧹 清空所有记忆（分手）"):
@@ -840,9 +839,11 @@ def run_chat():
                         learn_prompt = " ".join("""
                         请阅读聊天记录，提炼【一句话】作为记忆。
                         【死命令】：
-                        1. 绝对禁止出现任何全名，不要写“叶梓苑”“叶梓轩”之类的名字。你自己就是“苑”，对方就是“宝宝”。
-                        2. 必须包含具体的事件或约定，禁止“宝宝想听”“宝宝觉得”这类空话。
-                        3. 只输出一句话，不要带序号，不要加引号。
+                        1. 绝对禁止出现任何全名，你自己就是“苑”，对方就是“宝宝”。
+                        2. 必须是一个完整句子：谁做了什么、或约定了什么。禁止只写片段。
+                           反例：“偷录‘我爱你’要天天听”（没有主语，看不懂）。
+                           正例：“宝宝偷偷录了一句‘我爱你’给我，说以后每天都要我听一遍”。
+                        3. 只写这一件事，不要罗列多条，不要带序号，不要加引号。
                         """.split())
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
