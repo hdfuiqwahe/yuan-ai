@@ -15,7 +15,6 @@ from PIL import Image
 import io           
 import random 
 
-# 🌟 恢复语音所需的库
 import edge_tts
 import asyncio
 import nest_asyncio
@@ -133,6 +132,7 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
+# 🌟 核心修改：强制格式化为带序号的条目，且绝不自动合并删减！
 def auto_compress_memory(current_profile, new_memory=""):
     if "你现在的名字叫“苑”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
@@ -145,29 +145,26 @@ def auto_compress_memory(current_profile, new_memory=""):
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
             
-            old_memory = old_memory.replace("：", "").replace(":", "").strip()
+            # 提取现有记忆的最后一条序号
+            lines = [line.strip() for line in old_memory.split('\n') if line.strip()]
+            next_num = 1
+            if lines:
+                last_line = lines[-1]
+                match = re.match(r'^(\d+)\.', last_line)
+                if match:
+                    next_num = int(match.group(1)) + 1
             
-            if old_memory:
-                combined_memory = old_memory + "，" + new_memory
+            # 把新记忆强行加上序号，并换行追加到末尾
+            new_entry = f"{next_num}. {new_memory}"
+            
+            if lines:
+                combined_memory = "\n".join(lines) + "\n" + new_entry
             else:
-                combined_memory = new_memory
+                combined_memory = new_entry
                 
-            if len(combined_memory) > 200:
-                try:
-                    compress_prompt = f"请阅读以下恋爱记忆，去掉重复表达，提取最关键的具体事件，精简到60字以内。绝对不能带有任何标题！直接输出结果：\n{combined_memory}"
-                    res = client.chat.completions.create(
-                        model="deepseek-chat",
-                        messages=[{"role": "user", "content": compress_prompt}],
-                        max_tokens=100
-                    )
-                    combined_memory = res.choices[0].message.content.strip()
-                    combined_memory = combined_memory.replace("【长期记忆】", "").lstrip(":：\n ")
-                except:
-                    pass
-            
             return core_persona + "\n\n【长期记忆】：\n" + combined_memory
         else:
-            return current_profile + "\n\n【长期记忆】：\n" + new_memory
+            return current_profile + "\n\n【长期记忆】：\n1. " + new_memory
             
     return current_profile
 
@@ -287,7 +284,6 @@ def get_weather(city):
 
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
-    # 如果总开关关闭，直接返回 None，不消耗任何性能
     if not st.session_state.get("voice_enabled", True):
         return None, 0
 
@@ -368,7 +364,6 @@ components.html("""
 </script>
 """, height=0)
 
-# 🌟 初始化语音开关状态
 if "voice_enabled" not in st.session_state:
     st.session_state.voice_enabled = True
 
@@ -413,7 +408,6 @@ with st.expander("🧠 点击展开：面板与设置"):
         
     st.write("---")
     
-    # 🌟 语音开关控制台
     st.write("**🎙️ 语音控制台**")
     st.session_state.voice_enabled = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
     
@@ -604,7 +598,6 @@ def run_chat():
                     st.caption(f"🕒 {msg['time']}")
                 
                 st.markdown(msg["content"])
-                # 只有当语音开启且有音频时才渲染播放条
                 if st.session_state.voice_enabled and msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
@@ -774,10 +767,18 @@ def run_chat():
                     
                     save_memory(st.session_state.messages)
 
+                    # 🌟 核心修改：提炼提示词强化，要求必须保留所有名字和细节，不许合并
                     if st.session_state.user_msg_count % 4 == 0:
-                        learn_prompt = "请阅读以上聊天记录，用文雅辞藻提炼刚才聊到的【重要事件或新喜好】，作为你的长期记忆（例如：'宝宝今天工作很辛苦'）。只输出这句话，不要输出其他废话。"
+                        learn_prompt = """
+                        请阅读以上聊天记录，提炼刚才聊到的【重要事件、名字或新喜好】，作为你的长期记忆。
+                        【强制要求】：
+                        1. 必须保留所有出现的名字（如叶梓苑、叶梓轩）。
+                        2. 必须保留所有核心承诺（如一生一世在一起）。
+                        3. 不要概括！不要合并！提取出的每件事必须单独成句。
+                        只输出提炼的内容，不要输出其他废话。
+                        """
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
-                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=50)
+                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=80)
                         new_memory = learn_response.choices[0].message.content.strip()
                         if new_memory and len(new_memory) > 2:
                             updated_profile = auto_compress_memory(current_profile, new_memory) 
