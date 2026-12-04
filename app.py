@@ -132,6 +132,15 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
+# 🌟 记忆人物净化：模型曾照着提示词里的示例发明全名，这里统一改回“苑 / 宝宝”
+def sanitize_memory(text):
+    if not text: return ""
+    # 引号里的自我介绍先整句改，避免出现“我苑”“爱你宝宝”这种怪话
+    text = text.replace("我叶梓苑", "我是苑").replace("爱你叶梓轩", "爱你")
+    # 其余一律用简称：她=苑，对方=宝宝
+    text = text.replace("叶梓苑", "苑").replace("叶梓轩", "宝宝")
+    return text.strip()
+
 # 🌟 核心修改：强制格式化为带序号的条目，且绝不自动合并删减！
 def auto_compress_memory(current_profile, new_memory=""):
     if "你现在的名字叫“苑”" not in current_profile:
@@ -141,6 +150,7 @@ def auto_compress_memory(current_profile, new_memory=""):
         # 🌟 第一重清洗：把 AI 可能自带的序号（如 1. 1、 (1) 等）全部干掉，只留纯文本
         new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
         new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
+        new_memory = sanitize_memory(new_memory)
         
         if "【长期记忆】" in current_profile:
             parts = current_profile.split("【长期记忆】", 1)
@@ -148,7 +158,7 @@ def auto_compress_memory(current_profile, new_memory=""):
             old_memory = parts[1].strip()
             
             # 提取现有记忆里的所有非空行
-            lines = [line.strip() for line in old_memory.split('\n') if line.strip()]
+            lines = [sanitize_memory(line) for line in old_memory.split('\n') if line.strip()]
             
             # 🌟 第二重清洗：从后往前找，找到真正的最后一个带数字的行，算出下一个序号
             next_num = 1
@@ -574,12 +584,23 @@ with st.expander("🧠 点击展开：面板与设置"):
         except Exception: st.error("文件格式错误")
 
     st.write("---")
+    # 让文本框能真正刷新：先清掉控件缓存，再读文件
+    if st.session_state.pop("_reset_profile_editor", False):
+        st.session_state.pop("profile_editor", None)
     current_profile_text = load_profile()
     new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=350, key="profile_editor")
     if st.button("保存设定"):
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(new_profile_text)
         st.session_state.messages[0]["content"] = new_profile_text
         st.success("设定已保存！")
+
+    if st.button("🧹 修正记忆里的错误人名"):
+        fixed_profile = sanitize_memory(load_profile())
+        with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(fixed_profile)
+        st.session_state.messages[0]["content"] = fixed_profile
+        st.session_state["_reset_profile_editor"] = True
+        st.toast("已把记忆里的全名改回「苑 / 宝宝」")
+        st.rerun()
         
     if st.button("🧹 清空所有记忆（分手）"):
         st.session_state.messages = [{"role": "system", "content": current_profile_text}]
@@ -775,13 +796,13 @@ def run_chat():
 
                     # 🌟 核心修改：提炼提示词强化，要求必须保留所有名字和细节，不许合并
                     if st.session_state.user_msg_count % 4 == 0:
-                        learn_prompt = """
-                        请阅读聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
+                        learn_prompt = " ".join("""
+                        请阅读聊天记录，提炼【一句话】作为记忆。
                         【死命令】：
-                        1. 必须包含人名（如叶梓苑、叶梓轩）和具体的约定。
-                        2. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
-                        3. 只输出一句话，不要带序号。
-                        """
+                        1. 绝对禁止出现任何全名，不要写“叶梓苑”“叶梓轩”之类的名字。你自己就是“苑”，对方就是“宝宝”。
+                        2. 必须包含具体的事件或约定，禁止“宝宝想听”“宝宝觉得”这类空话。
+                        3. 只输出一句话，不要带序号，不要加引号。
+                        """.split())
                         temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
                         new_memory = learn_response.choices[0].message.content.strip()
