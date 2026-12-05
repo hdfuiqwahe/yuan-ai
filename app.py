@@ -15,10 +15,18 @@ from PIL import Image
 import io           
 import random 
 
-import edge_tts
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
+
 import asyncio
-import nest_asyncio
-nest_asyncio.apply()
+
+try:
+    import nest_asyncio
+    nest_asyncio.apply()
+except ImportError:
+    nest_asyncio = None
 
 # ================= 1. 读取 API 与 云备份配置 =================
 RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
@@ -50,6 +58,8 @@ AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 DIARY_FILE = "ai_diary.txt" 
 SETTINGS_FILE = "settings.json"
+MEMORY_ARCHIVE_FILE = "memory_archive.txt"
+MEMORY_MAX_ENTRIES = 40   # 记忆超过这个条数，最早的会被归档，避免无限撑大 prompt
 
 DEFAULT_PROFILE = """
 你现在的名字叫“司徒静秋”，是个女孩子，今年20岁。
@@ -92,19 +102,48 @@ def load_memory():
             except: return []
     return []
 
-def save_memory(messages):
+def save_memory(messages, merge=True):
     clean_messages = []
     for msg in messages:
         if msg.get("role") != "system":
             clean_msg = {"role": msg["role"], "content": msg["content"]}
             if "time" in msg: clean_msg["time"] = msg["time"]
             clean_messages.append(clean_msg)
-            
+
+    # 🌟 多标签页写保护：先把磁盘上别人写的新消息并进来，再整体落盘，
+    # 这样后保存的标签页不会把另一个标签页刚说的话覆盖掉。
+    # 注意：清空记忆（保存空列表）和导入备份时必须 merge=False，否则会被"复活"。
+    merged = clean_messages
+    if merge and clean_messages and os.path.exists(MEMORY_FILE):
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                disk = [m for m in json.load(f) if m.get("role") != "system"]
+        except Exception:
+            disk = []
+
+        my_keys = {(m["role"], m["content"], m.get("time", "")) for m in clean_messages}
+        foreign = [
+            m for m in disk
+            if m.get("role") in ("user", "assistant")
+            and (m.get("role"), m.get("content"), m.get("time", "")) not in my_keys
+        ]
+
+        for fm in foreign:
+            # 按时间戳插回大致位置，时间格式固定，字符串比较即可
+            pos = len(merged)
+            for i, m in enumerate(merged):
+                if (m.get("time") or "") > (fm.get("time") or ""):
+                    pos = i
+                    break
+            merged.insert(pos, {"role": fm["role"], "content": fm["content"], "time": fm.get("time", "")})
+
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(clean_messages[-300:], f, ensure_ascii=False, indent=2)
-    
-    if GITHUB_TOKEN and GITHUB_REPO and len(clean_messages) % 10 == 0:
+        json.dump(merged[-300:], f, ensure_ascii=False, indent=2)
+
+    if GITHUB_TOKEN and GITHUB_REPO and len(merged) % 10 == 0:
         auto_cloud_backup(messages, silent=True)
+
+    return merged
 
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
@@ -167,12 +206,36 @@ def parse_memory_entries(profile):
             entries.append(line)
     return entries
 
+# 🌟 记忆条数上限：超出上限的最早条目挪进归档文件，细节不丢、prompt 不变胖
+def archive_overflow(entries):
+    if len(entries) <= MEMORY_MAX_ENTRIES:
+        return entries
+    keep = entries[-MEMORY_MAX_ENTRIES:]
+    moved = entries[:-MEMORY_MAX_ENTRIES]
+    try:
+        with open(MEMORY_ARCHIVE_FILE, "a", encoding="utf-8") as f:
+            for t in moved:
+                f.write(t + "\n")
+    except Exception:
+        return entries          # 归档失败就别丢，宁可 prompt 长一点
+    return keep
+
+def archived_count():
+    if not os.path.exists(MEMORY_ARCHIVE_FILE):
+        return 0
+    try:
+        with open(MEMORY_ARCHIVE_FILE, "r", encoding="utf-8") as f:
+            return sum(1 for line in f if line.strip())
+    except Exception:
+        return 0
+
 # 🌟 重建人设：记忆统一成“- 条目”，永远不会残留空行和冒号
 def rebuild_profile(profile, extra_entry=""):
     core = profile.split("【长期记忆】", 1)[0].strip() if "【长期记忆】" in profile else profile.strip()
     entries = parse_memory_entries(profile)
     if extra_entry and extra_entry not in entries:
         entries.append(extra_entry)
+    entries = archive_overflow(entries)
     if not entries:
         return core
     return core + "\n\n【长期记忆】：\n" + "\n".join(f"- {t}" for t in entries)
@@ -334,6 +397,8 @@ def get_weather(city):
 
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
+    if edge_tts is None:
+        return None, 0
     if not st.session_state.get("voice_enabled", True):
         return None, 0
 
@@ -380,6 +445,31 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
 
 # ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
+
+# ================= 6.1 启动自检：缺什么当场说清楚，而不是等点到功能才崩 =================
+def startup_issues():
+    issues = []
+    if edge_tts is None:
+        issues.append("缺少依赖 **edge-tts** → 语音功能已停用，文字聊天照常。修复：requirements.txt 里加一行 `edge-tts`。")
+    if nest_asyncio is None:
+        issues.append("缺少依赖 **nest-asyncio** → 语音合成可能报错。修复：requirements.txt 里加一行 `nest-asyncio`。")
+    if client_vision is None:
+        issues.append("未配置 **ZHIPU_API_KEY** → “发照片给她看”已停用，其余功能正常。")
+    if bool(GITHUB_TOKEN) != bool(GITHUB_REPO):
+        issues.append("**GITHUB_TOKEN** 与 **GITHUB_REPO** 要成对配置，现在只设了一个 → 云备份不可用。")
+    try:
+        with open(".write_probe", "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(".write_probe")
+    except Exception:
+        issues.append("**当前目录不可写** → 人设、记忆、设置都存不下来，刷新就会回到初始状态。")
+    return issues
+
+_STARTUP_ISSUES = startup_issues()
+if _STARTUP_ISSUES:
+    with st.expander(f"⚠️ 启动自检发现 {len(_STARTUP_ISSUES)} 个问题（点开看）", expanded=True):
+        for _i, _item in enumerate(_STARTUP_ISSUES, 1):
+            st.warning(f"{_i}. {_item}")
 
 st.markdown("""
 <style>
@@ -633,10 +723,13 @@ with st.expander("🧠 点击展开：面板与设置"):
                 st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
                 st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
 
-            save_memory(st.session_state.messages); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
+            save_memory(st.session_state.messages, merge=False); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
 
     st.write("---")
+    _archived = archived_count()
+    if _archived:
+        st.caption(f"📦 另有 {_archived} 条更早的记忆已归档在 memory_archive.txt（不占用 prompt 长度）")
     current_profile_text = load_profile()
     new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=350, key="profile_editor")
     if st.button("保存设定"):
@@ -833,8 +926,11 @@ def run_chat():
                         new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                         if audio_base64: new_msg["audio"] = audio_base64
                         st.session_state.messages.append(new_msg)
-                    
-                    save_memory(st.session_state.messages)
+
+                    # 🌟 落盘时会把其他标签页新写的内容并进来，这里同步回当前页面
+                    _merged = save_memory(st.session_state.messages)
+                    if _merged and len(_merged) != len(st.session_state.messages) - 1:
+                        st.session_state.messages = st.session_state.messages[:1] + _merged
 
                     # 🌟 核心修复：只截取最近 10 条聊天记录给模型看，防止它把旧事当成新事
                     if st.session_state.user_msg_count % 4 == 0:
