@@ -138,7 +138,6 @@ def auto_compress_memory(current_profile, new_memory=""):
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
     if new_memory:
-        # 清洗 AI 可能自带的废话和序号
         new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
         new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
         
@@ -147,7 +146,6 @@ def auto_compress_memory(current_profile, new_memory=""):
             core_persona = parts[0].strip()
             old_memory = parts[1].strip()
             
-            # 自动清理旧记忆里的数字序号，变成短横线
             old_memory = re.sub(r'(?m)^\d+[\.\、\)]\s*', '- ', old_memory)
             lines = [line.strip() for line in old_memory.split('\n') if line.strip()]
             
@@ -638,7 +636,8 @@ def run_chat():
         st.session_state.proactive_busy = True
         
         if not (1 <= hour < 6) and quota < 200:
-            trigger_prompt = f"【系统指令：主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！】"
+            # 🌟 修复：强制注入当前时间，打破“睡不睡”的幻觉
+            trigger_prompt = f"【系统指令：⚠️ 现在的现实时间是 {time_str}，已经不是深夜了！请根据当前时间主动找宝宝聊一句。绝对禁止再提'睡觉'、'晚安'，除非现在是深夜。必须分成2到3句极短的短语，用标点符号隔开！】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-60:] 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
@@ -787,9 +786,10 @@ def run_chat():
                             st.toast("💾 记忆更新成功！", icon="📖")
                             st.rerun() 
                                 
-                except Exception:
+                except Exception as e:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
                         st.session_state.messages.pop() 
+                    st.error(f"聊天接口报错: {e}")
                     fallback_msg = "（揉了揉眉心）方才走神了……"
                     message_placeholder.markdown(fallback_msg)
                     st.session_state.messages.append({"role": "assistant", "content": fallback_msg, "time": now_str})
