@@ -2,7 +2,6 @@ import os
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
 import streamlit as st
-import streamlit.components.v1 as components
 from openai import OpenAI
 import time
 import json
@@ -45,7 +44,8 @@ client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn
 
 # ================= 2. 核心时间函数 =================
 def get_bj_time():
-    return datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    # 北京时间固定 UTC+8，用带时区的时间，避免 utcnow() 的废弃告警
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
 
 # ================= 3. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
@@ -494,7 +494,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-components.html("""
+st.html("""
 <script>
     window.addEventListener('beforeunload', function (e) {
         var confirmationMessage = '⚠️ 记忆已实时存盘！建议定期下载备份哦。';
@@ -502,7 +502,7 @@ components.html("""
         return confirmationMessage;
     });
 </script>
-""", height=0)
+""", unsafe_allow_javascript=True)
 
 _SAVED = load_settings()
 
@@ -606,7 +606,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     
     st.write("**📦 核心：记忆安全**")
-    if st.button("☁️ 一键备份到云端 (GitHub)", use_container_width=True, type="secondary"):
+    if st.button("☁️ 一键备份到云端 (GitHub)", width="stretch", type="secondary"):
         auto_cloud_backup(st.session_state.messages)
         
     last_chat_time = st.session_state.messages[-1].get("time", "未知") if len(st.session_state.messages) > 1 else "暂无"
@@ -623,7 +623,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     }, ensure_ascii=False, indent=2)
     
     current_time = get_bj_time().strftime("%m%d_%H%M")
-    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", use_container_width=True)
+    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", width="stretch")
 
     st.write("---")
     
