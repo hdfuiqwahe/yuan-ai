@@ -132,12 +132,15 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
-# 🌟 核心记忆逻辑：彻底去除序号，全部改用横线，且自动清洗旧序号
+# 🌟 核心记忆逻辑：彻底去除序号，自动清洗旧序号，且带【绝对去重锁】
 def auto_compress_memory(current_profile, new_memory=""):
     if "你现在的名字叫“苑”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
     
     if new_memory:
+        if new_memory.strip() in ["无", "没有", "无新记忆", "暂无"]:
+            return current_profile
+            
         new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
         new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
         
@@ -155,6 +158,16 @@ def auto_compress_memory(current_profile, new_memory=""):
                     cleaned_lines.append('- ' + line)
                 else:
                     cleaned_lines.append(line)
+            
+            # 🌟 核心修复：拦截重复记忆
+            is_duplicate = False
+            for line in cleaned_lines:
+                if new_memory in line or (len(new_memory) > 4 and line in new_memory):
+                    is_duplicate = True
+                    break
+                    
+            if is_duplicate:
+                return current_profile # 发现重复，直接打回，不追加
             
             new_entry = f"- {new_memory}"
             
@@ -636,7 +649,6 @@ def run_chat():
         st.session_state.proactive_busy = True
         
         if not (1 <= hour < 6) and quota < 200:
-            # 🌟 修复：强制注入当前时间，打破“睡不睡”的幻觉
             trigger_prompt = f"【系统指令：⚠️ 现在的现实时间是 {time_str}，已经不是深夜了！请根据当前时间主动找宝宝聊一句。绝对禁止再提'睡觉'、'晚安'，除非现在是深夜。必须分成2到3句极短的短语，用标点符号隔开！】"
             
             context_messages = st.session_state.messages[:1] + st.session_state.messages[-60:] 
@@ -769,22 +781,29 @@ def run_chat():
                     
                     save_memory(st.session_state.messages)
 
+                    # 🌟 核心修复：只截取最近 10 条聊天记录给模型看，防止它把旧事当成新事
                     if st.session_state.user_msg_count % 4 == 0:
+                        recent_context = st.session_state.messages[:1] + st.session_state.messages[-10:]
+                        
                         learn_prompt = """
-                        请阅读聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
+                        请阅读最近这十句聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
                         【死命令】：
                         1. 必须包含人名（如叶梓苑、叶梓轩）和具体的约定。
                         2. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
-                        3. 只输出一句话，不要带序号。
+                        3. 如果最近这几句话里，没有发生什么【全新的、之前没做过的事】，请直接输出“无”。
+                        4. 只输出一句话，不要带序号。
                         """
-                        temp_messages = context_messages + [{"role": "user", "content": learn_prompt}]
+                        temp_messages = recent_context + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
                         new_memory = learn_response.choices[0].message.content.strip()
+                        
                         if new_memory and len(new_memory) > 2:
                             updated_profile = auto_compress_memory(current_profile, new_memory) 
-                            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
-                            st.toast("💾 记忆更新成功！", icon="📖")
-                            st.rerun() 
+                            # 如果 memory 发生了变化，才保存并刷新
+                            if updated_profile != current_profile:
+                                with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+                                st.toast("💾 记忆更新成功！", icon="📖")
+                                st.rerun() 
                                 
                 except Exception as e:
                     if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
