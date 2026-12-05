@@ -49,9 +49,10 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 DIARY_FILE = "ai_diary.txt" 
+SETTINGS_FILE = "settings.json"
 
 DEFAULT_PROFILE = """
-你现在的名字叫“苑”，是个女孩子，今年20岁。
+你现在的名字叫“司徒静秋”，是个女孩子，今年20岁。
 你和用户的关系是：恋人。你要称呼用户为“宝宝”。
 你的性格：温婉知性，大家闺秀。但在宝宝面前，会展现出一丝克制的傲娇与温柔，且极度容易吃醋。
 
@@ -74,7 +75,12 @@ DEFAULT_PROFILE = """
 # ================= 4. 读写与备份函数 =================
 def load_profile():
     if os.path.exists(PROFILE_FILE):
-        with open(PROFILE_FILE, "r", encoding="utf-8") as f: return f.read()
+        with open(PROFILE_FILE, "r", encoding="utf-8") as f: content = f.read()
+        # 🌟 启动自动清洗：旧名字、冒号残渣，读一次就改干净并存回
+        fixed = rebuild_profile(sanitize_memory(content))
+        if fixed != content:
+            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(fixed)
+        return fixed
     else:
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(DEFAULT_PROFILE)
         return DEFAULT_PROFILE
@@ -106,7 +112,8 @@ def auto_cloud_backup(messages, silent=False):
         backup_data = json.dumps({
             "profile": load_profile(), 
             "chat": messages,
-            "affection": st.session_state.get("affection", 50)
+            "affection": st.session_state.get("affection", 50),
+            "settings": load_settings()
         }, ensure_ascii=False)
         
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
@@ -132,55 +139,64 @@ def auto_cloud_backup(messages, silent=False):
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
 
-# 🌟 核心记忆逻辑：彻底去除序号，自动清洗旧序号，且带【绝对去重锁】
+# 🌟 名字净化：彻底清除历史遗留的两个假名字，并把“苑”统一成“司徒静秋”
+def sanitize_memory(text):
+    if not text: return ""
+    # 引号里的整句先处理，避免出现“我司徒静秋”“爱你宝宝”这类病句
+    text = text.replace("我叶梓苑", "我是司徒静秋").replace("爱你叶梓轩", "爱你")
+    text = text.replace("叶梓苑", "司徒静秋").replace("叶梓轩", "宝宝")
+    text = text.replace("苑", "司徒静秋")
+    return text.strip()
+
+# 🌟 把【长期记忆】解析成干净条目：吃掉“】：”残渣、丢掉纯标点行、去重
+def parse_memory_entries(profile):
+    if "【长期记忆】" not in profile:
+        return []
+    tail = profile.split("【长期记忆】", 1)[1]
+    # 关键：这里的“】：”是每次追加记忆时被当成一行留下来的残渣，
+    # 不 lstrip 掉它，就会一轮多一行“：”，越攒越多
+    tail = tail.lstrip("】：: \n\t")
+    entries = []
+    for line in tail.split("\n"):
+        line = sanitize_memory(line).strip()
+        # 只剩标点（比如孤零零的“：”）的行直接丢
+        if not re.search(r"[\u4e00-\u9fa5A-Za-z0-9]", line):
+            continue
+        line = re.sub(r'^(?:[-•·]|\d+[\.\、\)])\s*', '', line).strip()
+        if line and line not in entries:
+            entries.append(line)
+    return entries
+
+# 🌟 重建人设：记忆统一成“- 条目”，永远不会残留空行和冒号
+def rebuild_profile(profile, extra_entry=""):
+    core = profile.split("【长期记忆】", 1)[0].strip() if "【长期记忆】" in profile else profile.strip()
+    entries = parse_memory_entries(profile)
+    if extra_entry and extra_entry not in entries:
+        entries.append(extra_entry)
+    if not entries:
+        return core
+    return core + "\n\n【长期记忆】：\n" + "\n".join(f"- {t}" for t in entries)
+
+# 🌟 核心记忆逻辑：去序号、去重、清洗残渣
 def auto_compress_memory(current_profile, new_memory=""):
-    if "你现在的名字叫“苑”" not in current_profile:
+    if "你现在的名字叫“司徒静秋”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
-    
+
+    clean = ""
     if new_memory:
         if new_memory.strip() in ["无", "没有", "无新记忆", "暂无"]:
             return current_profile
-            
-        new_memory = re.sub(r'^\d+[\.\、\)]\s*', '', new_memory).strip()
-        new_memory = new_memory.replace("【长期记忆】", "").replace("长期记忆", "").replace("：", "").replace(":", "").strip()
-        
-        if "【长期记忆】" in current_profile:
-            parts = current_profile.split("【长期记忆】", 1)
-            core_persona = parts[0].strip()
-            old_memory = parts[1].strip()
-            
-            old_memory = re.sub(r'(?m)^\d+[\.\、\)]\s*', '- ', old_memory)
-            lines = [line.strip() for line in old_memory.split('\n') if line.strip()]
-            
-            cleaned_lines = []
-            for line in lines:
-                if not line.startswith('- '):
-                    cleaned_lines.append('- ' + line)
-                else:
-                    cleaned_lines.append(line)
-            
-            # 🌟 核心修复：拦截重复记忆
-            is_duplicate = False
-            for line in cleaned_lines:
-                if new_memory in line or (len(new_memory) > 4 and line in new_memory):
-                    is_duplicate = True
-                    break
-                    
-            if is_duplicate:
-                return current_profile # 发现重复，直接打回，不追加
-            
-            new_entry = f"- {new_memory}"
-            
-            if cleaned_lines:
-                combined_memory = "\n".join(cleaned_lines) + "\n" + new_entry
-            else:
-                combined_memory = new_entry
-                
-            return core_persona + "\n\n【长期记忆】：\n" + combined_memory
-        else:
-            return current_profile + "\n\n【长期记忆】：\n- " + new_memory
-            
-    return current_profile
+
+        clean = re.sub(r'^\s*(?:[-•·]|\d+[\.\、\)])\s*', '', new_memory).strip()
+        clean = clean.replace("【长期记忆】", "").replace("长期记忆", "").strip()
+        clean = sanitize_memory(clean).strip(" ：:")
+
+        # 🌟 去重锁：新记忆和已有条目高度重合就不再追加
+        for line in parse_memory_entries(current_profile):
+            if clean in line or (len(clean) > 4 and line in clean):
+                return current_profile
+
+    return rebuild_profile(current_profile, clean)
 
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
@@ -197,7 +213,7 @@ def load_or_generate_diary():
     
     try:
         diary_prompt = f"""
-        你是苑，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
+        你是司徒静秋，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
         （注：这里的“宝宝”指的是你的男朋友，不是肚子里的孩子！）
         
         【当前环境信息】：
@@ -281,6 +297,26 @@ def load_quota():
 def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
+
+# 🌟 设置落盘：刷新页面 / 重开浏览器 / 换设备回来，开关都还在
+def load_settings():
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+def save_settings(**kwargs):
+    data = load_settings()
+    data.update(kwargs)
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 @st.cache_data(ttl=3600)
 def get_weather(city):
@@ -378,8 +414,14 @@ components.html("""
 </script>
 """, height=0)
 
+_SAVED = load_settings()
+
 if "voice_enabled" not in st.session_state:
-    st.session_state.voice_enabled = True
+    st.session_state.voice_enabled = bool(_SAVED.get("voice_enabled", True))
+if "disable_auto" not in st.session_state:
+    st.session_state.disable_auto = bool(_SAVED.get("disable_auto", False))
+
+disable_auto = st.session_state.disable_auto
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
@@ -397,7 +439,7 @@ if "playing_game" not in st.session_state: st.session_state.playing_game = False
 if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 
 if "history_page" not in st.session_state: st.session_state.history_page = 0
 
-st.title("📖 专属恋人 苑")
+st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
@@ -423,7 +465,10 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     
     st.write("**🎙️ 语音控制台**")
-    st.session_state.voice_enabled = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
+    voice_now = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
+    if voice_now != st.session_state.voice_enabled:
+        st.session_state.voice_enabled = voice_now
+        save_settings(voice_enabled=voice_now)
     
     if st.session_state.voice_enabled:
         voice_options = {"温柔知性 (晓晓)": "zh-CN-XiaoxiaoNeural", "傲娇少女 (晓伊)": "zh-CN-XiaoyiNeural", "成熟御姐 (晓晓·低音版)": "zh-CN-XiaoxiaoNeural_low", "甜妹软萌 (晓伊·高音版)": "zh-CN-XiaoyiNeural_high"}
@@ -481,6 +526,7 @@ with st.expander("🧠 点击展开：面板与设置"):
         "profile": load_profile(), 
         "chat": st.session_state.messages[1:],
         "affection": st.session_state.affection,
+        "settings": load_settings(),
         "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
         "last_chat_time": last_chat_time,
         "last_chat_text": last_chat_text
@@ -515,7 +561,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     uploaded_img = st.file_uploader("选择一张图片发给她", type=["jpg", "jpeg", "png"], key=st.session_state.chat_img_key, label_visibility="collapsed")
 
     if uploaded_img is not None and client_vision:
-        with st.spinner("苑正在看图片..."):
+        with st.spinner("司徒静秋正在看图片..."):
             try:
                 img = Image.open(uploaded_img)
                 img.thumbnail((800, 800)) 
@@ -531,7 +577,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                     model="glm-4v-flash", 
                     messages=[
                         {"role": "user", "content": [
-                            {"type": "text", "text": "你是苑，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
+                            {"type": "text", "text": "你是司徒静秋，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
                             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
                         ]}
                     ],
@@ -564,7 +610,11 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     st.write("---")
     st.write("**🎧 沉浸模式**")
-    disable_auto = st.toggle("开启后暂停自动刷新", value=False)
+    disable_auto_now = st.toggle("开启后暂停自动刷新", value=st.session_state.disable_auto)
+    if disable_auto_now != st.session_state.disable_auto:
+        st.session_state.disable_auto = disable_auto_now
+        save_settings(disable_auto=disable_auto_now)
+    disable_auto = st.session_state.disable_auto
     
     st.write("---")
     
@@ -577,7 +627,12 @@ with st.expander("🧠 点击展开：面板与设置"):
             
             if "affection" in data:
                 st.session_state.affection = save_affection(data["affection"])
-                
+
+            if isinstance(data.get("settings"), dict):
+                save_settings(**data["settings"])
+                st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
+                st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
+
             save_memory(st.session_state.messages); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
 
@@ -672,7 +727,7 @@ def run_chat():
         st.session_state.proactive_busy = False
         st.rerun() 
 
-    if prompt := st.chat_input("给 苑 发消息..."):
+    if prompt := st.chat_input("给 司徒静秋 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
         
@@ -683,7 +738,7 @@ def run_chat():
         if is_jealous:
             aff = st.session_state.affection - 10
             st.session_state.affection = save_affection(aff)
-            st.toast("💢 苑吃醋了！好感度 -10", icon="😡")
+            st.toast("💢 司徒静秋吃醋了！好感度 -10", icon="😡")
 
         response_text = None
         
@@ -720,11 +775,11 @@ def run_chat():
         if response_text:
             chunks = [c.strip() for c in re.split(r'[|｜\n]', response_text) if c.strip()]
             now_str = get_bj_time().strftime("%m-%d %H:%M")
+            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
             for chunk in chunks:
                 audio_base64, duration = generate_audio_base64(chunk, load_voice(), custom_rate="-20%", custom_pitch="-10Hz")
                 new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                 if audio_base64: new_msg["audio"] = audio_base64
-                st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
                 st.session_state.messages.append(new_msg)
                 save_memory(st.session_state.messages)
             st.rerun() 
@@ -788,10 +843,11 @@ def run_chat():
                         learn_prompt = """
                         请阅读最近这十句聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
                         【死命令】：
-                        1. 必须包含人名（如叶梓苑、叶梓轩）和具体的约定。
-                        2. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
-                        3. 如果最近这几句话里，没有发生什么【全新的、之前没做过的事】，请直接输出“无”。
-                        4. 只输出一句话，不要带序号。
+                        1. 绝对禁止出现任何全名，你自己就是“司徒静秋”，对方就是“宝宝”。
+                        2. 必须是一个完整句子：谁做了什么、或约定了什么，禁止只写片段。
+                        3. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
+                        4. 如果最近这几句话里，没有发生什么【全新的、之前没做过的事】，请直接输出“无”。
+                        5. 只输出一句话，不要带序号。
                         """
                         temp_messages = recent_context + [{"role": "user", "content": learn_prompt}]
                         learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
