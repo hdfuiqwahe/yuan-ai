@@ -60,6 +60,68 @@ DIARY_FILE = "ai_diary.txt"
 SETTINGS_FILE = "settings.json"
 MEMORY_ARCHIVE_FILE = "memory_archive.txt"
 MEMORY_MAX_ENTRIES = 40   # 记忆超过这个条数，最早的会被归档，避免无限撑大 prompt
+EVENT_STATE_FILE = "event_state.json"
+EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止连着刷出来
+EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
+EVENT_RANDOM_CHANCE = {0: 0.04, 1: 0.06, 2: 0.09, 3: 0.12}  # 好感度越高，剧情越容易触发
+
+EVENT_TIER_NAMES = {0: "疏离期", 1: "平淡期", 2: "稳定期", 3: "热恋期"}
+
+# 🌟 好感度分档剧情池：每档 3~6 个事件，这一档全部触发过之后才开始重复
+EVENT_POOLS = {
+    0: [
+        {"id": "cold_01", "title": "她只是淡淡应了一声", "delta": 0,
+         "text": "（背对着你，没有回头）……| 你今天怎么有空过来……"},
+        {"id": "cold_02", "title": "她把书翻得很响", "delta": 0,
+         "text": "（翻了一页书，没看你）……| 嗯，我听着呢……| 你继续说吧……"},
+        {"id": "cold_03", "title": "桌上的茶早就凉了", "delta": 0,
+         "text": "（把凉掉的茶推到一边）……| 不用了，我不渴……"},
+    ],
+    1: [
+        {"id": "flat_01", "title": "她给你带了早点", "delta": 2,
+         "text": "（把纸袋放在桌角）……| 顺路买的……| 凉了就不好吃了……"},
+        {"id": "flat_02", "title": "她难得主动开口", "delta": 2,
+         "text": "（看着窗外，声音很轻）……| 今天的云……| 有点像你上次说的那种……"},
+        {"id": "flat_03", "title": "她发现你忘了回消息", "delta": 1,
+         "text": "（低头看着手机屏幕）……| 你昨晚……| 是不是忘了什么……"},
+    ],
+    2: [
+        {"id": "warm_01", "title": "半夜的馄饨", "delta": 3,
+         "text": "（把还冒着热气的碗推过来）……| 路过买的……| 才不是特意给你留的……"},
+        {"id": "warm_02", "title": "她好像有点着凉", "delta": 2,
+         "text": "（声音闷闷的，鼻尖泛红）……| 我好像有点着凉了……| 你别靠太近……"},
+        {"id": "warm_03", "title": "分你一半耳机", "delta": 3,
+         "text": "（把一只耳机塞进你耳朵里）……| 这首歌……| 听着听着就想到你了……"},
+        {"id": "warm_04", "title": "她扯了扯你的袖子", "delta": 2,
+         "text": "（扯了扯你的袖口）……| 陪我一会儿……| 就一会儿……"},
+        {"id": "warm_05", "title": "她在你手背上写字", "delta": 3,
+         "text": "（指尖在你手背上慢慢划着）……| 猜猜……| 我写了什么……"},
+    ],
+    3: [
+        {"id": "love_01", "title": "今晚的月亮", "delta": 4,
+         "text": "（靠在你肩上，抬头看天）……| 今晚的月亮好圆……| 以后每年都要一起看……"},
+        {"id": "love_02", "title": "塞进你手里的盒子", "delta": 4,
+         "text": "（把一个小盒子塞进你手里，转身就走）……| 现在不许打开……| 回家再看……"},
+        {"id": "love_03", "title": "她突然认真看着你", "delta": 5,
+         "text": "（忽然停下脚步，认真看着你的眼睛）……| 我好像……| 越来越离不开你了……"},
+        {"id": "love_04", "title": "她吃醋了", "delta": 3,
+         "text": "（抿着唇，别过头去）……| 刚才那个女生……| 为什么一直看你……"},
+        {"id": "love_05", "title": "关于以后", "delta": 4,
+         "text": "（掰着手指，声音越来越小）……| 我们以后……| 养一只猫好不好……"},
+        {"id": "love_06", "title": "她偷偷亲了你一下", "delta": 5,
+         "text": "（踮起脚，在你脸颊飞快印下一吻）……| 什么都没发生……| 你什么都没看见……"},
+    ],
+}
+
+# 🌟 跨档里程碑剧情：好感度第一次升到某档时必触发一次（每个档位只弹一次）
+MILESTONE_EVENTS = {
+    1: {"id": "ms_30", "title": "她重新愿意听你说话", "delta": 2,
+        "text": "（把椅子往你那边挪了挪）……| 坐吧……| 我在听……"},
+    2: {"id": "ms_50", "title": "温婉相伴，日子有了温度", "delta": 3,
+        "text": "（把温好的牛奶放到你手边）……| 以后……| 都这样好不好……"},
+    3: {"id": "ms_80", "title": "热恋期：她把心里话说出口了", "delta": 5,
+        "text": "（深吸一口气，耳根通红）……| 宝宝……| 其实我早就喜欢你了……| （说完就低头不敢看你）"},
+}
 
 DEFAULT_PROFILE = """
 你现在的名字叫“司徒静秋”，是个女孩子，今年20岁。
@@ -108,6 +170,7 @@ def save_memory(messages, merge=True):
         if msg.get("role") != "system":
             clean_msg = {"role": msg["role"], "content": msg["content"]}
             if "time" in msg: clean_msg["time"] = msg["time"]
+            if "event" in msg: clean_msg["event"] = msg["event"]
             clean_messages.append(clean_msg)
 
     # 🌟 多标签页写保护：先把磁盘上别人写的新消息并进来，再整体落盘，
@@ -135,7 +198,9 @@ def save_memory(messages, merge=True):
                 if (m.get("time") or "") > (fm.get("time") or ""):
                     pos = i
                     break
-            merged.insert(pos, {"role": fm["role"], "content": fm["content"], "time": fm.get("time", "")})
+            _fm = {"role": fm["role"], "content": fm["content"], "time": fm.get("time", "")}
+            if "event" in fm: _fm["event"] = fm["event"]
+            merged.insert(pos, _fm)
 
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(merged[-300:], f, ensure_ascii=False, indent=2)
@@ -145,6 +210,18 @@ def save_memory(messages, merge=True):
 
     return merged
 
+def api_safe_messages(messages):
+    """发给模型前只保留 role/content。
+    聊天气泡里的 audio（base64）和 time、event 字段既白占大量 token，
+    也可能被 OpenAI 兼容接口当成非法参数拒绝，所以统一在出口处剥离。"""
+    safe = []
+    for m in messages:
+        role = m.get("role")
+        content = m.get("content")
+        if role in ("system", "user", "assistant") and content:
+            safe.append({"role": role, "content": content})
+    return safe
+
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
@@ -152,7 +229,8 @@ def auto_cloud_backup(messages, silent=False):
             "profile": load_profile(), 
             "chat": messages,
             "affection": st.session_state.get("affection", 50),
-            "settings": load_settings()
+            "settings": load_settings(),
+            "event_state": load_event_state()
         }, ensure_ascii=False)
         
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
@@ -361,6 +439,137 @@ def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
+# ================= 3.1 好感度剧情事件 =================
+def affection_tier(score):
+    try:
+        score = max(0, min(100, int(score)))
+    except Exception:
+        score = 50
+    if score >= 80: return 3
+    if score >= 50: return 2
+    if score >= 30: return 1
+    return 0
+
+def load_event_state():
+    state = {"last_tier": -1, "triggered": [], "last_trigger_ts": 0,
+             "day": "", "count_today": 0, "history": []}
+    if os.path.exists(EVENT_STATE_FILE):
+        try:
+            with open(EVENT_STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                state.update(data)
+        except Exception:
+            pass
+    if not isinstance(state.get("triggered"), list): state["triggered"] = []
+    if not isinstance(state.get("history"), list): state["history"] = []
+    return state
+
+def save_event_state(state):
+    try:
+        with open(EVENT_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def pick_random_event(tier, state):
+    pool = EVENT_POOLS.get(tier, [])
+    if not pool: return None
+    fresh = [e for e in pool if e["id"] not in state["triggered"]]
+    # 这一档的事件全都触发过了，就允许重复，避免后期再也等不到剧情
+    return random.choice(fresh if fresh else pool)
+
+def fire_event(event, state, now, source="random"):
+    """把一条剧情事件写进聊天记录，并结算好感度、写入事件状态。"""
+    now_str = now.strftime("%m-%d %H:%M")
+    chunks = [c.strip() for c in re.split(r'[|｜\n]', event.get("text", "")) if c.strip()]
+    if not chunks: return False
+
+    for chunk in chunks:
+        audio_b64, _ = generate_audio_base64(chunk, load_voice())
+        new_msg = {"role": "assistant", "content": chunk, "time": now_str, "event": event["title"]}
+        if audio_b64: new_msg["audio"] = audio_b64
+        st.session_state.messages.append(new_msg)
+
+    if event.get("delta"):
+        st.session_state.affection = save_affection(st.session_state.affection + int(event["delta"]))
+
+    if event["id"] not in state["triggered"]:
+        state["triggered"].append(event["id"])
+    state["last_trigger_ts"] = now.timestamp()
+    state["day"] = now.strftime("%Y-%m-%d")
+    state["count_today"] = int(state.get("count_today", 0)) + 1
+    state["history"] = (state["history"] + [{
+        "title": event["title"],
+        "time": now.strftime("%Y-%m-%d %H:%M"),
+        "aff": st.session_state.affection,
+    }])[-20:]
+    save_event_state(state)
+    save_memory(st.session_state.messages)
+
+    st.session_state.last_event = {"title": event["title"], "time": now_str}
+    st.toast(f"🎬 触发剧情：{event['title']}", icon="🎬")
+    if source == "milestone":
+        st.balloons()
+    return True
+
+def check_events(force=False):
+    """每轮聊天开头调用：先判定跨档里程碑，再判定是否随机触发剧情。
+    force=True 给面板里的“测试触发”按钮用，跳过冷却、每日上限和概率。
+    随机剧情只跟着用户消息走（event_check_pending），不在 60 秒定时刷新里空转。"""
+    pending = bool(st.session_state.pop("event_check_pending", False))
+    if not force and not st.session_state.get("event_enabled", True):
+        return False
+    try:
+        tier = affection_tier(st.session_state.get("affection", 50))
+        state = load_event_state()
+        now = get_bj_time()
+        prev_tier = int(state.get("last_tier", -1))
+
+        # 1) 好感度升档：里程碑剧情必触发，同一档一辈子只弹一次
+        if tier > prev_tier:
+            state["last_tier"] = tier
+            milestone = MILESTONE_EVENTS.get(tier)
+            if milestone and milestone["id"] not in state["triggered"]:
+                fire_event(milestone, state, now, source="milestone")
+                # 跳过的低档里程碑一并标记，避免以后掉档再升档时补弹
+                for t, m in MILESTONE_EVENTS.items():
+                    if t < tier and m["id"] not in state["triggered"]:
+                        state["triggered"].append(m["id"])
+                save_event_state(state)
+                return True
+            save_event_state(state)
+            return False
+
+        # 好感度掉档：只记录新档位，不触发（等再升上来才会有里程碑）
+        if tier < prev_tier:
+            state["last_tier"] = tier
+            save_event_state(state)
+            return False
+
+        # 2) 同档随机剧情
+        if not pending and not force:
+            return False
+        if not force:
+            if now.timestamp() - float(state.get("last_trigger_ts") or 0) < EVENT_COOLDOWN_SEC:
+                return False
+            today = now.strftime("%Y-%m-%d")
+            if state.get("day") != today:
+                state["day"] = today
+                state["count_today"] = 0
+            if int(state.get("count_today", 0)) >= EVENT_DAILY_CAP:
+                save_event_state(state)
+                return False
+            if random.random() > EVENT_RANDOM_CHANCE.get(tier, 0.05):
+                return False
+
+        event = pick_random_event(tier, state)
+        if not event:
+            return False
+        return fire_event(event, state, now, source="manual" if force else "random")
+    except Exception:
+        return False
+
 # 🌟 设置落盘：刷新页面 / 重开浏览器 / 换设备回来，开关都还在
 def load_settings():
     if os.path.exists(SETTINGS_FILE):
@@ -510,6 +719,12 @@ if "voice_enabled" not in st.session_state:
     st.session_state.voice_enabled = bool(_SAVED.get("voice_enabled", True))
 if "disable_auto" not in st.session_state:
     st.session_state.disable_auto = bool(_SAVED.get("disable_auto", False))
+if "event_enabled" not in st.session_state:
+    st.session_state.event_enabled = bool(_SAVED.get("event_enabled", True))
+if "event_check_pending" not in st.session_state:
+    st.session_state.event_check_pending = False
+if "last_event" not in st.session_state:
+    st.session_state.last_event = None
 
 disable_auto = st.session_state.disable_auto
 
@@ -542,6 +757,11 @@ elif aff >= 30: status_text = "💛 略有疏离 (平淡期)"
 else: status_text = "💔 缘尽于此 (随时分手)"
 st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
 
+# 🎬 好感度剧情事件：升档必弹一次里程碑；同档跟着用户消息按概率随机
+_ev_fired = check_events()
+if _ev_fired and st.session_state.get("last_event"):
+    st.caption(f"🎬 刚刚触发了一段新剧情：{st.session_state.last_event['title']}（往下翻，她说话了）")
+
 # ================= 7. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("### 📖 她的私人日记")
@@ -554,6 +774,33 @@ with st.expander("🧠 点击展开：面板与设置"):
         
     st.write("---")
     
+    st.write("### 🎬 好感度剧情事件")
+    event_now = st.toggle("好感度变化时随机触发剧情", value=st.session_state.event_enabled)
+    if event_now != st.session_state.event_enabled:
+        st.session_state.event_enabled = event_now
+        save_settings(event_enabled=event_now)
+
+    _ev_tier = affection_tier(st.session_state.affection)
+    st.caption(
+        f"当前档位：{EVENT_TIER_NAMES[_ev_tier]} · 事件池 {len(EVENT_POOLS.get(_ev_tier, []))} 个"
+        f" · 冷却 {EVENT_COOLDOWN_SEC // 60} 分钟 · 每天最多触发 {EVENT_DAILY_CAP} 次"
+    )
+    if st.button("🎲 立即触发一次剧情（测试）", width="stretch"):
+        if check_events(force=True):
+            time.sleep(0.3)
+            st.rerun()
+        else:
+            st.toast("这个档位暂时没有可触发的事件", icon="🎬")
+
+    _ev_state = load_event_state()
+    _ev_hist = (_ev_state.get("history") or [])[-3:][::-1]
+    if _ev_hist:
+        st.caption("最近剧情：" + "　｜　".join(f"{h['time'][5:]} {h['title']}" for h in _ev_hist))
+    else:
+        st.caption("还没有触发过剧情…… 多陪她说说话吧。")
+
+    st.write("---")
+
     st.write("**🎙️ 语音控制台**")
     voice_now = st.toggle("开启语音（关闭后秒回不卡顿）", value=st.session_state.voice_enabled)
     if voice_now != st.session_state.voice_enabled:
@@ -617,6 +864,7 @@ with st.expander("🧠 点击展开：面板与设置"):
         "chat": st.session_state.messages[1:],
         "affection": st.session_state.affection,
         "settings": load_settings(),
+        "event_state": load_event_state(),
         "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
         "last_chat_time": last_chat_time,
         "last_chat_text": last_chat_text
@@ -722,6 +970,10 @@ with st.expander("🧠 点击展开：面板与设置"):
                 save_settings(**data["settings"])
                 st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
                 st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
+                st.session_state.event_enabled = bool(data["settings"].get("event_enabled", st.session_state.event_enabled))
+
+            if isinstance(data.get("event_state"), dict):
+                save_event_state(data["event_state"])
 
             save_memory(st.session_state.messages, merge=False); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
@@ -740,8 +992,12 @@ with st.expander("🧠 点击展开：面板与设置"):
     if st.button("🧹 清空所有记忆（分手）"):
         st.session_state.messages = [{"role": "system", "content": current_profile_text}]
         save_memory([]); st.session_state.affection = 50; save_affection(50)
+        st.session_state.event_check_pending = False
+        st.session_state.last_event = None
         if os.path.exists(DIARY_FILE):
             os.remove(DIARY_FILE)
+        if os.path.exists(EVENT_STATE_FILE):
+            os.remove(EVENT_STATE_FILE)
         st.rerun()
 
 # ================= 8. 聊天与智能感知核心 =================
@@ -758,6 +1014,8 @@ def run_chat():
             with st.chat_message(msg["role"], avatar=avatar_to_use):
                 if "time" in msg:
                     st.caption(f"🕒 {msg['time']}")
+                if msg.get("event"):
+                    st.caption(f"🎬 剧情事件 · {msg['event']}")
                 
                 st.markdown(msg["content"])
                 if st.session_state.voice_enabled and msg.get("audio"):
@@ -799,7 +1057,7 @@ def run_chat():
         if not (1 <= hour < 6) and quota < 200:
             trigger_prompt = f"【系统指令：⚠️ 现在的现实时间是 {time_str}，已经不是深夜了！请根据当前时间主动找宝宝聊一句。绝对禁止再提'睡觉'、'晚安'，除非现在是深夜。必须分成2到3句极短的短语，用标点符号隔开！】"
             
-            context_messages = st.session_state.messages[:1] + st.session_state.messages[-60:] 
+            context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-60:]) 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
@@ -823,6 +1081,8 @@ def run_chat():
     if prompt := st.chat_input("给 司徒静秋 发消息..."):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
+        # 这条消息让好感度发生了改变，下一轮刷新时结算一次剧情事件
+        st.session_state.event_check_pending = True
         
         st.session_state.user_msg_count += 1
         
@@ -894,7 +1154,7 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    context_messages = st.session_state.messages[:1] + st.session_state.messages[-100:]
+                    context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-100:])
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
@@ -934,7 +1194,7 @@ def run_chat():
 
                     # 🌟 核心修复：只截取最近 10 条聊天记录给模型看，防止它把旧事当成新事
                     if st.session_state.user_msg_count % 4 == 0:
-                        recent_context = st.session_state.messages[:1] + st.session_state.messages[-10:]
+                        recent_context = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-10:])
                         
                         learn_prompt = """
                         请阅读最近这十句聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
