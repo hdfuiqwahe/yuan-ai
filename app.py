@@ -9,6 +9,7 @@ import datetime
 import base64
 import re
 import uuid
+import difflib
 import requests 
 from PIL import Image 
 import io           
@@ -59,7 +60,10 @@ QUOTA_FILE = "daily_quota.txt"
 DIARY_FILE = "ai_diary.txt" 
 SETTINGS_FILE = "settings.json"
 MEMORY_ARCHIVE_FILE = "memory_archive.txt"
-MEMORY_MAX_ENTRIES = 40   # 记忆超过这个条数，最早的会被归档，避免无限撑大 prompt
+MEMORY_MAX_ENTRIES = 80        # 长期记忆软上限：超过就把早期条目合并压缩，而不是删掉
+MEMORY_KEEP_RECENT = 40        # 压缩时最近这么多条原样保留，细节不动
+MEMORY_HARD_MAX = 160          # 压缩一直失败时的兜底硬上限，超过才转存进归档文件
+MEMORY_COMPRESS_MAX_LINES = 6  # 早期记忆压缩后最多保留几条
 EVENT_STATE_FILE = "event_state.json"
 EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止连着刷出来
 EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
@@ -324,12 +328,59 @@ def parse_memory_entries(profile):
             entries.append(line)
     return entries
 
-# 🌟 记忆条数上限：超出上限的最早条目挪进归档文件，细节不丢、prompt 不变胖
+# 🌟 记忆去重：完全重复 / 一条包含另一条 / 相似度极高的，只留更完整的那条
+def _normalize_entry(text):
+    return re.sub(r'[^\u4e00-\u9fa5A-Za-z0-9]', '', text or "")
+
+def _entry_similarity(a, b):
+    a, b = _normalize_entry(a), _normalize_entry(b)
+    if not a or not b: return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+def merge_duplicate_entries(entries):
+    # 按“簇”合并：同一个意思的多种说法（不是逐字相同）也归到一簇，
+    # 簇里保留最长、信息最全的那条做代表，其余丢弃。
+    # 之所以要记住簇成员：A≈B、A≈C 但 B 和 C 差异大时，只拿最长代表去比会漏掉 C。
+    clusters = []          # [{"rep": str, "members": [str, ...]}]
+    for entry in entries:
+        norm = _normalize_entry(entry)
+        target = None
+        for cluster in clusters:
+            for member in cluster["members"]:
+                member_norm = _normalize_entry(member)
+                if norm == member_norm:
+                    target = cluster
+                    break
+                # 包含关系（一条是另一条的加长版）且都不算太短，否则短句会吞掉一切
+                # 注意要用去标点后的文本比较：原文一条是“认了。”一条是“认了，”，字面并不包含
+                if min(len(norm), len(member_norm)) >= 6 and (norm in member_norm or member_norm in norm):
+                    target = cluster
+                    break
+                # 只合并几乎一模一样的，阈值别调低，否则会把两件不同的事揉成一条
+                if _entry_similarity(entry, member) >= 0.9:
+                    target = cluster
+                    break
+            if target is not None:
+                break
+        if target is None:
+            clusters.append({"rep": entry, "members": [entry]})
+        else:
+            if len(entry) > len(target["rep"]):
+                target["rep"] = entry
+            target["members"].append(entry)
+    return [c["rep"] for c in clusters]
+
+def build_profile(core, entries):
+    if not entries:
+        return core
+    return core + "\n\n【长期记忆】：\n" + "\n".join(f"- {t}" for t in entries)
+
+# 🌟 兜底：只有压缩一直失败、条数远超硬上限时，才把最早的转存进归档文件（细节仍然保留）
 def archive_overflow(entries):
-    if len(entries) <= MEMORY_MAX_ENTRIES:
+    if len(entries) <= MEMORY_HARD_MAX:
         return entries
-    keep = entries[-MEMORY_MAX_ENTRIES:]
-    moved = entries[:-MEMORY_MAX_ENTRIES]
+    keep = entries[-MEMORY_HARD_MAX:]
+    moved = entries[:-MEMORY_HARD_MAX]
     try:
         with open(MEMORY_ARCHIVE_FILE, "a", encoding="utf-8") as f:
             for t in moved:
@@ -353,12 +404,65 @@ def rebuild_profile(profile, extra_entry=""):
     entries = parse_memory_entries(profile)
     if extra_entry and extra_entry not in entries:
         entries.append(extra_entry)
+    entries = merge_duplicate_entries(entries)
     entries = archive_overflow(entries)
-    if not entries:
-        return core
-    return core + "\n\n【长期记忆】：\n" + "\n".join(f"- {t}" for t in entries)
+    return build_profile(core, entries)
 
-# 🌟 核心记忆逻辑：去序号、去重、清洗残渣
+# 🌟 记忆太多时：把早期记忆交给模型合并成几条，最近的原样保留。
+# 压缩失败/接口不通就原样返回——宁可 prompt 长一点，也绝不删记忆点。
+def compress_memory_if_needed(profile, force=False):
+    entries = parse_memory_entries(profile)
+    if force:
+        if len(entries) < 6:
+            return profile, False
+        keep_recent = max(4, len(entries) // 2)   # 手动压缩：最近一半保持原样
+    else:
+        if len(entries) <= MEMORY_MAX_ENTRIES:
+            return profile, False
+        keep_recent = MEMORY_KEEP_RECENT
+
+    old_entries = entries[:-keep_recent]
+    recent_entries = entries[-keep_recent:]
+    if len(old_entries) < 3:
+        return profile, False
+
+    prompt = (
+        "下面是我和宝宝之间的【长期记忆】条目。请把它们合并压缩，规则：\n"
+        "1. 相似的、重复的事情合并成一条（比如反复撒娇说“爱你一生一世”，只保留一条）。\n"
+        "2. 只保留具体发生过的事、约定、喜好、称呼、承诺，不要空泛的抒情。\n"
+        "3. 绝对禁止编造原文没有的内容；每条不超过 40 个字。\n"
+        f"4. 最多输出 {MEMORY_COMPRESS_MAX_LINES} 条，每行一条，用“- ”开头，不要序号、不要解释。\n\n"
+        "记忆条目：\n" + "\n".join("- " + e for e in old_entries)
+    )
+    try:
+        res = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3, max_tokens=400
+        )
+        raw = res.choices[0].message.content or ""
+    except Exception:
+        return profile, False          # 网络/接口失败：记忆原样保留，下次再压缩
+
+    merged = []
+    for line in raw.split("\n"):
+        line = re.sub(r'^(?:[-•·]|\d+[\.\、\)])\s*', '', line).strip()
+        line = sanitize_memory(line).strip(" ：:")
+        if not line or not re.search(r"[\u4e00-\u9fa5A-Za-z0-9]", line): continue
+        line = line[:60]
+        if any(line == m or line in m or m in line for m in merged): continue
+        merged.append(line)
+    merged = merge_duplicate_entries(merged)[:MEMORY_COMPRESS_MAX_LINES]
+    if not merged:
+        return profile, False
+
+    new_entries = merged + [e for e in recent_entries if e not in merged]
+    if len(new_entries) >= len(entries):
+        return profile, False
+    core = profile.split("【长期记忆】", 1)[0].strip() if "【长期记忆】" in profile else profile.strip()
+    return build_profile(core, archive_overflow(new_entries)), True
+
+# 🌟 核心记忆逻辑：去序号、去重、清洗残渣；超过上限时自动压缩早期记忆
 def auto_compress_memory(current_profile, new_memory=""):
     if "你现在的名字叫“司徒静秋”" not in current_profile:
         current_profile = DEFAULT_PROFILE + "\n" + current_profile
@@ -366,18 +470,21 @@ def auto_compress_memory(current_profile, new_memory=""):
     clean = ""
     if new_memory:
         if new_memory.strip() in ["无", "没有", "无新记忆", "暂无"]:
-            return current_profile
+            new_memory = ""
+        else:
+            clean = re.sub(r'^\s*(?:[-•·]|\d+[\.\、\)])\s*', '', new_memory).strip()
+            clean = clean.replace("【长期记忆】", "").replace("长期记忆", "").strip()
+            clean = sanitize_memory(clean).strip(" ：:")
 
-        clean = re.sub(r'^\s*(?:[-•·]|\d+[\.\、\)])\s*', '', new_memory).strip()
-        clean = clean.replace("【长期记忆】", "").replace("长期记忆", "").strip()
-        clean = sanitize_memory(clean).strip(" ：:")
+            # 🌟 去重锁：完全重合、包含关系、或相似度 >=0.85 都不再追加，从源头少攒重复记忆
+            for line in parse_memory_entries(current_profile):
+                if clean in line or (len(clean) > 4 and line in clean) or _entry_similarity(clean, line) >= 0.85:
+                    clean = ""
+                    break
 
-        # 🌟 去重锁：新记忆和已有条目高度重合就不再追加
-        for line in parse_memory_entries(current_profile):
-            if clean in line or (len(clean) > 4 and line in clean):
-                return current_profile
-
-    return rebuild_profile(current_profile, clean)
+    profile = rebuild_profile(current_profile, clean)
+    compressed, _changed = compress_memory_if_needed(profile)
+    return compressed
 
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
@@ -1021,6 +1128,20 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", width="stretch")
 
     st.write("---")
+    _mem_entries = parse_memory_entries(load_profile())
+    st.caption(f"🧠 长期记忆：{len(_mem_entries)}/{MEMORY_MAX_ENTRIES} 条（满了会自动把早期记忆合并压缩，不删细节）")
+    if st.button("🧠 立即压缩早期记忆（合并重复，保留最近）", width="stretch"):
+        _new_profile, _changed = compress_memory_if_needed(load_profile(), force=True)
+        if _changed:
+            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(_new_profile)
+            st.session_state.messages[0]["content"] = _new_profile
+            st.success(f"记忆已压缩：{len(_mem_entries)} 条 → {len(parse_memory_entries(_new_profile))} 条")
+            time.sleep(0.8)
+            st.rerun()
+        else:
+            st.info("暂时不需要压缩（记忆还不够多，或这次压缩请求失败了——记忆原样保留）。")
+
+    st.write("---")
     
     st.write("### 🖼️ 图片上传中心")
     col_av1, col_av2 = st.columns(2)
@@ -1129,7 +1250,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     _archived = archived_count()
     if _archived:
-        st.caption(f"📦 另有 {_archived} 条更早的记忆已归档在 memory_archive.txt（不占用 prompt 长度）")
+        st.caption(f"📦 另有 {_archived} 条极早期记忆备份在 memory_archive.txt（压缩一直失败、且超过 {MEMORY_HARD_MAX} 条时才会用到）")
     current_profile_text = load_profile()
     new_profile_text = st.text_area("当前人设 (修改后点击保存)", value=current_profile_text, height=350, key="profile_editor")
     if st.button("保存设定"):
@@ -1379,12 +1500,15 @@ def run_chat():
                         new_memory = learn_response.choices[0].message.content.strip()
                         
                         if new_memory and len(new_memory) > 2:
-                            updated_profile = auto_compress_memory(current_profile, new_memory) 
-                            # 如果 memory 发生了变化，才保存并刷新
-                            if updated_profile != current_profile:
-                                with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
-                                st.toast("💾 记忆更新成功！", icon="📖")
-                                st.rerun() 
+                            updated_profile = auto_compress_memory(current_profile, new_memory)
+                        else:
+                            # 最近没什么新事，但如果长期记忆已经超过上限，也借这次机会压缩一下
+                            updated_profile = auto_compress_memory(current_profile)
+                        # 如果 memory 发生了变化，才保存并刷新
+                        if updated_profile != current_profile:
+                            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+                            st.toast("💾 记忆更新成功！", icon="📖")
+                            st.rerun() 
                                 
                 except Exception as e:
                     # 注意：用户这条消息已经追加进列表了，不能 pop 掉——否则接口一失败，
