@@ -64,6 +64,7 @@ EVENT_STATE_FILE = "event_state.json"
 EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止连着刷出来
 EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
 EVENT_RANDOM_CHANCE = {0: 0.04, 1: 0.06, 2: 0.09, 3: 0.12}  # 好感度越高，剧情越容易触发
+RECALL_MAX_TURNS = 3   # 只允许撤回最近 3 条自己发的消息，避免把太早的历史改乱
 
 EVENT_TIER_NAMES = {0: "疏离期", 1: "平淡期", 2: "稳定期", 3: "热恋期"}
 
@@ -122,6 +123,19 @@ MILESTONE_EVENTS = {
     3: {"id": "ms_80", "title": "热恋期：她把心里话说出口了", "delta": 5,
         "text": "（深吸一口气，耳根通红）……| 宝宝……| 其实我早就喜欢你了……| （说完就低头不敢看你）"},
 }
+
+# 🌟 母本全部演过之后，随机挑一个情绪方向，让模型即兴写一段母本里没有的新剧情，避免一直重复那几条
+EVENT_FREE_DIRECTIONS = {
+    0: ["客气得像隔了一层", "还在生闷气", "不想多说，只想一个人待着", "心里有根刺又不想戳破",
+        "把话咽了回去", "淡淡的失望", "试探你还愿不愿意留下", "假装没看见你"],
+    1: ["笨拙的关心", "试探着靠近", "习惯了你在身边", "小小的失落", "想确认你的心意",
+        "比平时多看了你一眼", "语气软下来了一点", "不自觉地照顾你"],
+    2: ["不动声色的照顾", "嘴硬心软", "想被陪着", "小小的撒娇", "担心你太累",
+        "并肩时的安稳", "被你的小毛病逗笑", "想和你分享一件小事"],
+    3: ["说不出口的喜欢", "想被你哄", "偷偷的占有欲", "突然的撒娇", "怕打扰你又想你",
+        "对以后的想象", "被一件小事戳中", "吃醋但要嘴硬", "想听你叫她的名字", "把小心思藏了一半"],
+}
+EVENT_FREE_DELTA = {0: 0, 1: 2, 2: 3, 3: 4}  # 即兴剧情的好感度加成
 
 DEFAULT_PROFILE = """
 你现在的名字叫“司徒静秋”，是个女孩子，今年20岁。
@@ -221,6 +235,32 @@ def api_safe_messages(messages):
         if role in ("system", "user", "assistant") and content:
             safe.append({"role": role, "content": content})
     return safe
+
+def recallable_user_positions():
+    """最近 RECALL_MAX_TURNS 条“我发的消息”在 messages 里的下标（从旧到新）。"""
+    msgs = st.session_state.messages
+    positions = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
+    return positions[-RECALL_MAX_TURNS:]
+
+def can_recall(idx):
+    """这条消息现在还能不能撤回。"""
+    msgs = st.session_state.messages
+    if idx <= 0 or idx >= len(msgs) or msgs[idx].get("role") != "user":
+        return False
+    return idx in recallable_user_positions()
+
+def recall_message(idx):
+    """撤回一条我发的消息：连同它后面那一轮她的回复一起删掉，两个人都当没发生过。
+    注意必须 merge=False 落盘，否则 save_memory 的多标签页合并会把删掉的这条从磁盘“复活”回来。"""
+    msgs = st.session_state.messages
+    if not can_recall(idx):
+        return False
+    end = idx + 1
+    while end < len(msgs) and msgs[end].get("role") != "user":
+        end += 1
+    del msgs[idx:end]
+    save_memory(msgs, merge=False)
+    return True
 
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
@@ -472,13 +512,6 @@ def save_event_state(state):
     except Exception:
         pass
 
-def pick_random_event(tier, state):
-    pool = EVENT_POOLS.get(tier, [])
-    if not pool: return None
-    fresh = [e for e in pool if e["id"] not in state["triggered"]]
-    # 这一档的事件全都触发过了，就允许重复，避免后期再也等不到剧情
-    return random.choice(fresh if fresh else pool)
-
 def _parse_event_script(raw):
     """解析模型输出：【标题】xxx / 【台词】a|b|c → (title, chunks)。
     格式不合格就返回 (None, [])，由调用方回退到固定母本，保证剧情永远不会空。"""
@@ -504,15 +537,11 @@ def _recent_scene_messages(limit=8):
             if m.get("role") in ("user", "assistant") and not m.get("event")]
     return msgs[-limit:]
 
-def compose_event(event, tier, milestone=False):
-    """让模型把固定剧情母本改写成贴合当前对话的版本（失败就用母本原文）。"""
-    fallback_title = event.get("title", "突发小剧情")
-    fallback_chunks = [c.strip() for c in re.split(r'[|｜\n]', event.get("text", "")) if c.strip()]
-    if not st.session_state.get("event_context_fit", True):
-        return fallback_title, fallback_chunks
+def _ask_event_script(direction_block, tier, milestone=False):
+    """把“情绪方向 + 最近对话”交给模型，写一段贴合当下的小剧情。
+    返回 (title, chunks)；任何失败都返回 (None, [])。"""
     scene_msgs = _recent_scene_messages()
-    if not scene_msgs:
-        return fallback_title, fallback_chunks
+    if not scene_msgs: return None, []
     try:
         now = get_bj_time()
         scene = "\n".join(
@@ -523,12 +552,11 @@ def compose_event(event, tier, milestone=False):
         extra = "（这是关系升级的重要时刻，台词要让关系明显更进一步）" if milestone else ""
         prompt = (
             f"【你和宝宝最近的真实对话】\n{scene}\n\n"
-            f"【现在要顺着这段对话，自然地发生一个小剧情{extra}】\n情绪内核：『{fallback_title}』\n"
-            f"参考母本（只借情绪，不要照抄，也不要突然换场景）：{event.get('text', '')}\n"
+            f"【现在要顺着这段对话，自然地发生一个小剧情{extra}】\n{direction_block}\n"
             f"【当前关系】{EVENT_TIER_NAMES.get(tier, '')}，好感度 {st.session_state.get('affection', 50)}/100。\n\n"
             "【硬性要求】\n"
             "1. 必须顺着最后一句对话往下写，像同一场戏里自然发生的下一幕，不能突然换话题或换场景。\n"
-            "2. 如果这个情绪内核和当前对话完全接不上（例如宝宝刚说要睡觉，就别写吃醋），就换成本次对话里最自然的情绪，标题一起改。\n"
+            "2. 如果这个情绪方向和当前对话完全接不上（例如宝宝刚说要睡觉，就别写吃醋），就换成本次对话里最自然的情绪，标题一起改。\n"
             "3. 不要复述宝宝刚说过的话；不要出现“剧情”“事件”“系统”“AI”这些词。\n"
             "4. 一共 2 到 3 句，每句不超过 20 个字；动作写在括号里、不超过 6 个字；句尾不用句号。\n"
             "5. 输出格式：第一行用【标题】开头加 4~8 字小标题；第二行用【台词】开头，句子之间用 | 分隔。\n\n"
@@ -541,18 +569,45 @@ def compose_event(event, tier, milestone=False):
             temperature=1.0,
             max_tokens=160,
         )
-        title, chunks = _parse_event_script(res.choices[0].message.content)
-        if chunks:
-            return (title or fallback_title), chunks
+        return _parse_event_script(res.choices[0].message.content)
     except Exception:
-        pass
+        return None, []
+
+def compose_event(event, tier, milestone=False):
+    """把固定母本改写成贴合当前对话的版本（失败就用母本原文）。"""
+    fallback_title = event.get("title", "突发小剧情")
+    fallback_chunks = [c.strip() for c in re.split(r'[|｜\n]', event.get("text", "")) if c.strip()]
+    if not st.session_state.get("event_context_fit", True):
+        return fallback_title, fallback_chunks
+    direction = (
+        f"情绪内核：『{fallback_title}』\n"
+        f"参考母本（只借情绪，不要照抄，也不要突然换场景）：{event.get('text', '')}"
+    )
+    title, chunks = _ask_event_script(direction, tier, milestone)
+    if chunks: return (title or fallback_title), chunks
     return fallback_title, fallback_chunks
 
-def fire_event(event, state, now, source="random"):
-    """把一条剧情事件写进聊天记录，并结算好感度、写入事件状态。"""
+def compose_free_event(tier):
+    """母本演完之后：随机挑一个情绪方向，让模型即兴写一段母本里没有的新剧情。"""
+    if not st.session_state.get("event_context_fit", True): return None, []
+    directions = EVENT_FREE_DIRECTIONS.get(tier) or []
+    if not directions: return None, []
+    direction = (
+        f"情绪内核：『{random.choice(directions)}』\n"
+        "这一次没有参考母本，请自己编一个具体的小场面（一个动作 + 一两句话），"
+        "不要写成抽象的抒情，也不要重复最近聊过的事。"
+    )
+    return _ask_event_script(direction, tier)
+
+def fire_event(event, state, now, source="random", composed=None):
+    """把一条剧情事件写进聊天记录，并结算好感度、写入事件状态。
+    composed=(title, chunks) 时直接使用现成台词（即兴剧情），不再走母本改写。"""
     now_str = now.strftime("%m-%d %H:%M")
     tier = affection_tier(st.session_state.get("affection", 50))
-    title, chunks = compose_event(event, tier, milestone=(source == "milestone"))
+    if composed:
+        title, chunks = composed
+    else:
+        title, chunks = compose_event(event, tier, milestone=(source == "milestone"))
     if not chunks: return False
 
     for chunk in chunks:
@@ -633,10 +688,23 @@ def check_events(force=False):
             if random.random() > EVENT_RANDOM_CHANCE.get(tier, 0.05):
                 return False
 
-        event = pick_random_event(tier, state)
-        if not event:
+        # 母本还没演完：优先演没演过的那几条
+        pool = EVENT_POOLS.get(tier, [])
+        fresh = [e for e in pool if e["id"] not in state["triggered"]]
+        if fresh:
+            return fire_event(random.choice(fresh), state, now,
+                              source="manual" if force else "random")
+
+        # 母本全演过了：让模型按随机情绪方向即兴写一段全新的，写不出来再重复母本兜底
+        title, chunks = compose_free_event(tier)
+        if chunks:
+            free_event = {"id": f"free_{int(now.timestamp())}", "title": title,
+                          "delta": EVENT_FREE_DELTA.get(tier, 2), "text": ""}
+            return fire_event(free_event, state, now, source="free", composed=(title, chunks))
+        if not pool:
             return False
-        return fire_event(event, state, now, source="manual" if force else "random")
+        return fire_event(random.choice(pool), state, now,
+                          source="manual" if force else "random")
     except Exception:
         return False
 
@@ -858,9 +926,12 @@ with st.expander("🧠 点击展开：面板与设置"):
         save_settings(event_context_fit=fit_now)
 
     _ev_tier = affection_tier(st.session_state.affection)
+    _ev_state = load_event_state()
+    _ev_pool = EVENT_POOLS.get(_ev_tier, [])
+    _ev_used = len([e for e in _ev_pool if e["id"] in (_ev_state.get("triggered") or [])])
     st.caption(
-        f"当前档位：{EVENT_TIER_NAMES[_ev_tier]} · 事件池 {len(EVENT_POOLS.get(_ev_tier, []))} 个"
-        f" · 冷却 {EVENT_COOLDOWN_SEC // 60} 分钟 · 每天最多触发 {EVENT_DAILY_CAP} 次"
+        f"当前档位：{EVENT_TIER_NAMES[_ev_tier]} · 母本已演 {_ev_used}/{len(_ev_pool)}"
+        f" · 冷却 {EVENT_COOLDOWN_SEC // 60} 分钟 · 每天最多 {EVENT_DAILY_CAP} 次 · 母本演完后自动即兴生成新剧情"
     )
     if st.button("🎲 立即触发一次剧情（测试）", width="stretch"):
         if check_events(force=True):
@@ -869,7 +940,6 @@ with st.expander("🧠 点击展开：面板与设置"):
         else:
             st.toast("这个档位暂时没有可触发的事件", icon="🎬")
 
-    _ev_state = load_event_state()
     _ev_hist = (_ev_state.get("history") or [])[-3:][::-1]
     if _ev_hist:
         st.caption("最近剧情：" + "　｜　".join(f"{h['time'][5:]} {h['title']}" for h in _ev_hist))
@@ -1099,6 +1169,14 @@ def run_chat():
                 _last_event_shown = msg.get("event")
                 
                 st.markdown(msg["content"])
+                if msg["role"] == "user":
+                    _gi = len(st.session_state.messages) - len(display_msgs) + idx
+                    if can_recall(_gi):
+                        if st.button("↩️ 撤回", key=f"recall_{_gi}", type="tertiary",
+                                     help="撤回这条消息：连她那句回复一起消失，她也不会记得"):
+                            if recall_message(_gi):
+                                st.toast("↩️ 已撤回，她好像没听见……", icon="↩️")
+                            st.rerun()
                 if st.session_state.voice_enabled and msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
@@ -1159,9 +1237,19 @@ def run_chat():
         st.session_state.proactive_busy = False
         st.rerun() 
 
-    if prompt := st.chat_input("给 司徒静秋 发消息..."):
+    if prompt := st.chat_input("给 司徒静秋 发消息…（发 /撤回 可撤回上一条）"):
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
+
+        # ↪️ 消息撤回：连她那句回复一起忘掉，不作为一条聊天记录留下来
+        if prompt.strip() in ("/撤回", "撤回", "/recall"):
+            _pos = recallable_user_positions()
+            if _pos and recall_message(_pos[-1]):
+                st.toast("↩️ 已撤回上一条消息，她也一起忘了", icon="↩️")
+            else:
+                st.toast("没有可以撤回的消息了", icon="↩️")
+            st.rerun()
+
         # 这条消息让好感度发生了改变，下一轮刷新时结算一次剧情事件
         st.session_state.event_check_pending = True
         
@@ -1299,8 +1387,8 @@ def run_chat():
                                 st.rerun() 
                                 
                 except Exception as e:
-                    if len(st.session_state.messages) > 1 and st.session_state.messages[-1]["role"] == "user":
-                        st.session_state.messages.pop() 
+                    # 注意：用户这条消息已经追加进列表了，不能 pop 掉——否则接口一失败，
+                    # 宝宝刚说的话就从记忆里消失了，撤回也会误删上一条。
                     st.error(f"聊天接口报错: {e}")
                     fallback_msg = "（揉了揉眉心）方才走神了……"
                     message_placeholder.markdown(fallback_msg)
