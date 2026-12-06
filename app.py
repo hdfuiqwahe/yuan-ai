@@ -479,15 +479,85 @@ def pick_random_event(tier, state):
     # 这一档的事件全都触发过了，就允许重复，避免后期再也等不到剧情
     return random.choice(fresh if fresh else pool)
 
+def _parse_event_script(raw):
+    """解析模型输出：【标题】xxx / 【台词】a|b|c → (title, chunks)。
+    格式不合格就返回 (None, [])，由调用方回退到固定母本，保证剧情永远不会空。"""
+    if not isinstance(raw, str) or not raw.strip(): return None, []
+    text = raw.replace("\r", "").strip()
+    m_body = re.search(r'【台词】[：:]?\s*(.+)', text, re.S)
+    if not m_body: return None, []
+    m_title = re.search(r'【标题】[：:]?\s*([^\n【]+)', text)
+    title = (m_title.group(1).strip() if m_title else "").strip("：: ")
+    if len(title) > 16: title = title[:16]
+    chunks = []
+    for c in re.split(r'[|｜\n]+', m_body.group(1)):
+        c = c.strip()
+        if not c or "【" in c: continue
+        if len(c) > 40: return None, []
+        chunks.append(c)
+    if not chunks: return None, []
+    return (title or None), chunks[:3]
+
+def _recent_scene_messages(limit=8):
+    """取最近几条真实聊天（剔除剧情气泡本身），用于让剧情贴合当下的对话情景。"""
+    msgs = [m for m in st.session_state.get("messages", [])[1:]
+            if m.get("role") in ("user", "assistant") and not m.get("event")]
+    return msgs[-limit:]
+
+def compose_event(event, tier, milestone=False):
+    """让模型把固定剧情母本改写成贴合当前对话的版本（失败就用母本原文）。"""
+    fallback_title = event.get("title", "突发小剧情")
+    fallback_chunks = [c.strip() for c in re.split(r'[|｜\n]', event.get("text", "")) if c.strip()]
+    if not st.session_state.get("event_context_fit", True):
+        return fallback_title, fallback_chunks
+    scene_msgs = _recent_scene_messages()
+    if not scene_msgs:
+        return fallback_title, fallback_chunks
+    try:
+        now = get_bj_time()
+        scene = "\n".join(
+            f"{'宝宝' if m['role'] == 'user' else '我'}：{str(m.get('content', ''))[:80]}"
+            for m in scene_msgs
+        )
+        sys_prompt = load_profile() + f"\n【当前现实时间】：{now.strftime('%Y年%m月%d日 %H:%M')}。"
+        extra = "（这是关系升级的重要时刻，台词要让关系明显更进一步）" if milestone else ""
+        prompt = (
+            f"【你和宝宝最近的真实对话】\n{scene}\n\n"
+            f"【现在要顺着这段对话，自然地发生一个小剧情{extra}】\n情绪内核：『{fallback_title}』\n"
+            f"参考母本（只借情绪，不要照抄，也不要突然换场景）：{event.get('text', '')}\n"
+            f"【当前关系】{EVENT_TIER_NAMES.get(tier, '')}，好感度 {st.session_state.get('affection', 50)}/100。\n\n"
+            "【硬性要求】\n"
+            "1. 必须顺着最后一句对话往下写，像同一场戏里自然发生的下一幕，不能突然换话题或换场景。\n"
+            "2. 如果这个情绪内核和当前对话完全接不上（例如宝宝刚说要睡觉，就别写吃醋），就换成本次对话里最自然的情绪，标题一起改。\n"
+            "3. 不要复述宝宝刚说过的话；不要出现“剧情”“事件”“系统”“AI”这些词。\n"
+            "4. 一共 2 到 3 句，每句不超过 20 个字；动作写在括号里、不超过 6 个字；句尾不用句号。\n"
+            "5. 输出格式：第一行用【标题】开头加 4~8 字小标题；第二行用【台词】开头，句子之间用 | 分隔。\n\n"
+            "【输出示例】\n【标题】舍不得你睡\n【台词】（拉住你的衣角）……| 再陪我一会儿……| 就一小会儿……"
+        )
+        res = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "system", "content": sys_prompt},
+                      {"role": "user", "content": prompt}],
+            temperature=1.0,
+            max_tokens=160,
+        )
+        title, chunks = _parse_event_script(res.choices[0].message.content)
+        if chunks:
+            return (title or fallback_title), chunks
+    except Exception:
+        pass
+    return fallback_title, fallback_chunks
+
 def fire_event(event, state, now, source="random"):
     """把一条剧情事件写进聊天记录，并结算好感度、写入事件状态。"""
     now_str = now.strftime("%m-%d %H:%M")
-    chunks = [c.strip() for c in re.split(r'[|｜\n]', event.get("text", "")) if c.strip()]
+    tier = affection_tier(st.session_state.get("affection", 50))
+    title, chunks = compose_event(event, tier, milestone=(source == "milestone"))
     if not chunks: return False
 
     for chunk in chunks:
         audio_b64, _ = generate_audio_base64(chunk, load_voice())
-        new_msg = {"role": "assistant", "content": chunk, "time": now_str, "event": event["title"]}
+        new_msg = {"role": "assistant", "content": chunk, "time": now_str, "event": title}
         if audio_b64: new_msg["audio"] = audio_b64
         st.session_state.messages.append(new_msg)
 
@@ -500,15 +570,15 @@ def fire_event(event, state, now, source="random"):
     state["day"] = now.strftime("%Y-%m-%d")
     state["count_today"] = int(state.get("count_today", 0)) + 1
     state["history"] = (state["history"] + [{
-        "title": event["title"],
+        "title": title,
         "time": now.strftime("%Y-%m-%d %H:%M"),
         "aff": st.session_state.affection,
     }])[-20:]
     save_event_state(state)
     save_memory(st.session_state.messages)
 
-    st.session_state.last_event = {"title": event["title"], "time": now_str}
-    st.toast(f"🎬 触发剧情：{event['title']}", icon="🎬")
+    st.session_state.last_event = {"title": title, "time": now_str}
+    st.toast(f"🎬 触发剧情：{title}", icon="🎬")
     if source == "milestone":
         st.balloons()
     return True
@@ -721,6 +791,8 @@ if "disable_auto" not in st.session_state:
     st.session_state.disable_auto = bool(_SAVED.get("disable_auto", False))
 if "event_enabled" not in st.session_state:
     st.session_state.event_enabled = bool(_SAVED.get("event_enabled", True))
+if "event_context_fit" not in st.session_state:
+    st.session_state.event_context_fit = bool(_SAVED.get("event_context_fit", True))
 if "event_check_pending" not in st.session_state:
     st.session_state.event_check_pending = False
 if "last_event" not in st.session_state:
@@ -779,6 +851,11 @@ with st.expander("🧠 点击展开：面板与设置"):
     if event_now != st.session_state.event_enabled:
         st.session_state.event_enabled = event_now
         save_settings(event_enabled=event_now)
+
+    fit_now = st.toggle("让剧情贴合当前对话（每次触发多调用一次模型）", value=st.session_state.event_context_fit)
+    if fit_now != st.session_state.event_context_fit:
+        st.session_state.event_context_fit = fit_now
+        save_settings(event_context_fit=fit_now)
 
     _ev_tier = affection_tier(st.session_state.affection)
     st.caption(
@@ -971,6 +1048,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                 st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
                 st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
                 st.session_state.event_enabled = bool(data["settings"].get("event_enabled", st.session_state.event_enabled))
+                st.session_state.event_context_fit = bool(data["settings"].get("event_context_fit", st.session_state.event_context_fit))
 
             if isinstance(data.get("event_state"), dict):
                 save_event_state(data["event_state"])
@@ -1007,6 +1085,7 @@ def run_chat():
     
     display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
     latest_idx = len(st.session_state.messages) - 1
+    _last_event_shown = None
 
     for idx, msg in enumerate(display_msgs):
         if msg["role"] != "system":
@@ -1014,8 +1093,10 @@ def run_chat():
             with st.chat_message(msg["role"], avatar=avatar_to_use):
                 if "time" in msg:
                     st.caption(f"🕒 {msg['time']}")
-                if msg.get("event"):
+                # 同一段剧情的多口气泡只在第一口上打一次标签，避免每句都挂 🎬
+                if msg.get("event") and msg["event"] != _last_event_shown:
                     st.caption(f"🎬 剧情事件 · {msg['event']}")
+                _last_event_shown = msg.get("event")
                 
                 st.markdown(msg["content"])
                 if st.session_state.voice_enabled and msg.get("audio"):
