@@ -58,6 +58,8 @@ CITY_FILE = "user_city.txt"
 AFFECTION_FILE = "affection.txt"
 QUOTA_FILE = "daily_quota.txt" 
 DIARY_FILE = "ai_diary.txt" 
+DIARY_META_FILE = "ai_diary_meta.json"   # 日记生成时间/会话条数，用来判断要不要跟着新对话刷新
+DIARY_REFRESH_MIN_SEC = 1200             # 有新对话时，日记最多每 20 分钟刷新一次 
 SETTINGS_FILE = "settings.json"
 MEMORY_ARCHIVE_FILE = "memory_archive.txt"
 MEMORY_MAX_ENTRIES = 80        # 长期记忆软上限：超过就把早期条目合并压缩，而不是删掉
@@ -486,45 +488,190 @@ def auto_compress_memory(current_profile, new_memory=""):
     compressed, _changed = compress_memory_if_needed(profile)
     return compressed
 
+DIARY_ANGLES = [
+    "等你的消息，等了半天才等来一句",
+    "自己动手做了一顿饭（或者一碗面）",
+    "整理旧照片和旧东西",
+    "读完了一本书",
+    "下雨，一整天没出门",
+    "下楼走了一圈，看到天边的云",
+    "深夜戴着耳机听歌",
+    "忽然想起和你约好的某件事",
+    "收拾房间，把他的东西摆整齐",
+    "写了一页字，又划掉重写",
+    "看了一部很老的电影",
+    "给窗台的绿植浇水，发现长了新叶",
+]
+
+def _diary_mood(aff):
+    if aff >= 80: return "心里甜甜的，有点想黏着他，又不好意思直说"
+    if aff <= 30: return "有点赌气，拉不下脸先开口，但一直在等他"
+    return "平静，偶尔走神想起他"
+
+def _today_chat_context():
+    """收集今天和宝宝的对话与今天的小插曲——日记必须扣着这些写"""
+    today = get_bj_time().strftime("%Y-%m-%d")
+    timed_lines, untimed_lines, event_titles = [], [], []
+    last_msg_time = ""
+    try:
+        msgs = st.session_state.get("messages", [])
+    except Exception:
+        msgs = []
+    for m in msgs:
+        if m.get("role") == "system":
+            continue
+        if m.get("event"):
+            title = str(m.get("event", "")).strip()
+            if title and title not in event_titles:
+                event_titles.append(title)
+            continue
+        txt = re.sub(r'\s+', ' ', str(m.get("content", ""))).strip()
+        if not txt:
+            continue
+        line = ("宝宝说：" if m.get("role") == "user" else "我说：") + txt[:80]
+        t = str(m.get("time", "") or "")
+        if t.startswith(today):
+            timed_lines.append(line)
+            last_msg_time = max(last_msg_time, t)
+        elif not t:
+            untimed_lines.append(line)
+    lines = timed_lines if timed_lines else untimed_lines[-6:]
+    return "\n".join(lines[-12:]), "、".join(event_titles[-4:]), last_msg_time
+
+def _load_diary_meta():
+    try:
+        with open(DIARY_META_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_diary_meta(msg_count):
+    try:
+        now = get_bj_time()
+        with open(DIARY_META_FILE, "w", encoding="utf-8") as f:
+            json.dump({"date": now.strftime("%Y-%m-%d"),
+                       "gen_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                       "epoch": time.time(),
+                       "msg_count": msg_count}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+def _diary_needs_refresh(last_msg_time):
+    """同一天里，日记生成之后又聊了新内容、且隔了够久，就重写今天的日记"""
+    if not last_msg_time:
+        return False
+    meta = _load_diary_meta()
+    gen_at = str(meta.get("gen_at", "") or "")
+    if not gen_at or last_msg_time <= gen_at[:16]:
+        return False
+    try:
+        return (time.time() - float(meta.get("epoch", 0))) >= DIARY_REFRESH_MIN_SEC
+    except Exception:
+        return False
+
+def _diary_context_snippets():
+    """取今天聊天、今天的小插曲和长期记忆，让日记像真的发生过这一天的事"""
+    chat_snippet, event_snippet, last_msg_time = _today_chat_context()
+    memory_lines = []
+    try:
+        memory_lines = ["- " + e[:50] for e in parse_memory_entries(load_profile())[-4:]]
+    except Exception:
+        pass
+    return chat_snippet, event_snippet, "\n".join(memory_lines), last_msg_time
+
+def _gen_diary_once(prompt):
+    res = client.chat.completions.create(
+        model="deepseek-chat",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=1.0,
+        max_tokens=800
+    )
+    text = (res.choices[0].message.content or "").strip()
+    # 防模型自作主张加标题/日期
+    text = re.sub(r'^\s*#{1,6}\s*[^\n]*\n+', '', text)
+    text = re.sub(r'^\s*(?:日记|私人日记|小日记)\s*[：:]\s*', '', text)
+    return text.strip()
+
 def load_or_generate_diary():
     today = get_bj_time().strftime("%Y-%m-%d")
+    chat_snippet, event_snippet, memory_snippet, last_msg_time = _diary_context_snippets()
+    cached_text = ""
     if os.path.exists(DIARY_FILE):
         with open(DIARY_FILE, "r", encoding="utf-8") as f:
             data = f.read().split("\n", 1)
-            if len(data) == 2 and data[0] == today:
-                return data[1] 
-    
+        if len(data) == 2 and data[0] == today:
+            cached_text = data[1]
+    # 同一天：没有新对话就直接用；有新对话且隔了够久，就跟着对话重写
+    if cached_text and not _diary_needs_refresh(last_msg_time):
+        return cached_text 
+
     now = get_bj_time()
+    weekday = "星期" + "一二三四五六日"[now.weekday()]
     time_context = now.strftime("%Y年%m月%d日 %H:%M")
-    city = load_city() or "家里"
-    weather = get_weather(city) if load_city() else "不知道外面天气如何"
-    
+    city = load_city() or ""
+    weather = get_weather(city) if city else ""
+    angle = random.choice(DIARY_ANGLES)
+    mood = _diary_mood(load_affection())
+
     try:
         diary_prompt = f"""
-        你是司徒静秋，一个20岁的年轻女孩，目前没有怀孕，也没有小孩。
-        （注：这里的“宝宝”指的是你的男朋友，不是肚子里的孩子！）
-        
-        【当前环境信息】：
-        - 时间：{time_context}
-        - 地点：{city}
-        - 天气：{weather}
-        
-        请写一篇60字以内的私人小日记，记录你今天的心情，或者对男朋友（宝宝）想说的话。
-        要求：日记中必须自然地提及当前的时间或天气，不要像机器一样生硬地报天气。
-        语气要温婉、傲娇、或者感慨生活小事。
-        绝对禁止涉及怀孕、生子、带娃等家庭伦理剧情！
-        """
-        res = client.chat.completions.create(
-            model="deepseek-chat",
-            messages=[{"role": "user", "content": diary_prompt}],
-            max_tokens=100
-        )
-        diary_text = res.choices[0].message.content.strip()
+你是司徒静秋，20岁的女孩，正在写只给自己看的私人日记——不是小作文，不是给别人看的文案。
+（“宝宝”指的是你的男朋友，不是孩子。你没有怀孕，也没有小孩。）
+
+【此刻】
+- 时间：{time_context}（{weekday}）
+- 城市：{city or "家里"}
+- 天气：{weather or "不知道外面什么天气，窗子关着"}
+- 你现在的心情：{mood}
+
+【今天和宝宝的对话】（最重要：日记必须扣住这里的真实内容）
+{chat_snippet or "（今天还没怎么和宝宝说话）"}
+
+【今天的小插曲】（有的话就顺着这个情绪写，没有就不提）
+{event_snippet or "（没有）"}
+
+【长期记忆里发生过的事】（挑 0~1 件自然提起，别罗列）
+{memory_snippet or "（暂时没有）"}
+
+【今天可顺带写的小事】（对话内容够多就不用它；用来补足“这一天”的生活感）
+{angle}
+
+写法要求：
+1. 200~320 字，分 2~4 段：先写此刻的场景，再写今天做过的小事，最后写藏在心里的想法。
+2. 【核心要求】日记必须和【今天和宝宝的对话】有直接联系：写出他说过的某句话、你们今天聊的那件事、你当时没表现出来的反应。让人一看就知道这是“今天聊完之后写的”——禁止只写“今天也想他”这种空泛想念。
+3. 如果今天聊到拌嘴、吃醋、撒娇或说晚安，日记收尾要顺着那个情绪，可以嘴硬，也可以露一点心软。
+4. 必须具体：动作、看到的东西、听到的声音、食物的味道；不要“总之/总而言之/这一刻我明白了”这类总结腔。
+5. 语气温婉、略带傲娇，偶尔自嘲或逞强；称呼男朋友为“宝宝”。
+6. 时间和天气最多自然出现一次，不要反复报天气。
+7. 只输出日记正文：不要标题、不要日期、不要“日记：”开头、不要引号包住全文。
+8. 绝对禁止怀孕、生子、带娃等剧情。
+"""
+        diary_text = _gen_diary_once(diary_prompt)
+        if len(diary_text) < 100:
+            # 太短就再要一次，明确要求写长、写具体
+            diary_text = _gen_diary_once(
+                diary_prompt + "\n\n（上一版写得太短太笼统了，请重新写：至少 250 字，"
+                "把场景、动作、小事、心里话都写具体。）"
+            )
+        if len(diary_text) < 30:
+            raise ValueError("日记太短")
     except:
-        diary_text = "今天也在想你，不知道你有没有好好吃饭呢……"
-        
+        talk_hint = ""
+        if chat_snippet:
+            _talk_lines = [ln for ln in chat_snippet.splitlines() if ln.startswith("宝宝说：")] or chat_snippet.splitlines()
+            _last_talk = re.sub(r'^(宝宝说|我说)：', '', _talk_lines[-1]).strip()
+            talk_hint = f"他今天说“{_last_talk[:24]}”，我没接话，却记了很久。"
+        diary_text = (
+            f"晚上的风有点凉，把窗子关小了一点。{('今天' + city + '的天色一直灰着，') if city else ''}"
+            "本来想等宝宝先说句话，结果手机翻来覆去看了好几遍，也没有动静。\n\n"
+            "白天做了些不值得一提的小事，收拾了桌子，煮了点吃的，心里却总像留着一块地方空着。"
+            f"我嘴上不说，其实一直在想他今天有没有好好吃饭。{talk_hint}\n\n"
+            "算了，不写了。等明天他要是还不主动，我就……哼。"
+        )
+
     with open(DIARY_FILE, "w", encoding="utf-8") as f:
         f.write(f"{today}\n{diary_text}")
+    _save_diary_meta(len(st.session_state.get("messages", [])))
     return diary_text
 
 def load_affection():
@@ -1012,11 +1159,14 @@ if _ev_fired and st.session_state.get("last_event"):
 # ================= 7. 侧边面板 =================
 with st.expander("🧠 点击展开：面板与设置"):
     st.write("### 📖 她的私人日记")
-    st.info(load_or_generate_diary())
+    _diary_text = load_or_generate_diary()
+    # 日记是多段的，用 markdown 硬换行保住分段（否则会挤成一坨）
+    st.info(_diary_text.replace("\n", "  \n"))
     
     if st.button("🔄 强制重写今天的日记"):
-        if os.path.exists(DIARY_FILE):
-            os.remove(DIARY_FILE)
+        for _diary_path in (DIARY_FILE, DIARY_META_FILE):
+            if os.path.exists(_diary_path):
+                os.remove(_diary_path)
         st.rerun()
         
     st.write("---")
