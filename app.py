@@ -149,6 +149,10 @@ EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止�
 EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
 EVENT_RANDOM_CHANCE = {0: 0.04, 1: 0.06, 2: 0.09, 3: 0.12}  # 好感度越高，剧情越容易触发
 RECALL_MAX_TURNS = 3   # 只允许撤回最近 3 条自己发的消息，避免把太早的历史改乱
+ASKED_Q_FILE = "asked_questions.json"   # 今天她已经问过的问题（自动从聊天记录里重建），防重复提问
+SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的事，让她的回复和剧情顺着往下演
+ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
+SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
 
 EVENT_TIER_NAMES = {0: "疏离期", 1: "平淡期", 2: "稳定期", 3: "热恋期"}
 
@@ -305,6 +309,13 @@ def save_memory(messages, merge=True):
 
     if GITHUB_TOKEN and GITHUB_REPO and len(merged) % 10 == 0:
         auto_cloud_backup(messages, silent=True)
+
+    # 🌟 每次落盘顺手重建“今天问过的问题”清单：纯本地字符串处理，不花 token，
+    # 撤回/恢复/清空后也会自动跟着消息一起校正。
+    try:
+        _rebuild_asked_questions(merged)
+    except Exception:
+        pass
 
     return merged
 
@@ -586,8 +597,9 @@ def _diary_mood(aff):
     if aff <= 30: return "有点赌气，拉不下脸先开口，但一直在等他"
     return "平静，偶尔走神想起他"
 
-def _today_chat_context():
-    """收集今天和宝宝的对话与今天的小插曲——日记必须扣着这些写"""
+def _today_chat_context(max_lines=12, skip_recent=0):
+    """收集今天和宝宝的对话与今天的小插曲——日记必须扣着这些写。
+    skip_recent：跳过今天最后 N 条（那部分已经原样在聊天上下文里，避免重复注入）"""
     now = get_bj_time()
     timed_lines, untimed_lines, event_titles = [], [], []
     last_msg_time = ""
@@ -614,7 +626,221 @@ def _today_chat_context():
         elif dt is None:
             untimed_lines.append(line)
     lines = timed_lines if timed_lines else untimed_lines[-6:]
-    return "\n".join(lines[-12:]), "、".join(event_titles[-4:]), last_msg_time
+    if skip_recent and skip_recent > 0:
+        lines = lines[:-skip_recent]
+    return "\n".join(lines[-max_lines:]), "、".join(event_titles[-4:]), last_msg_time
+
+# ================= 3.5 防重复提问 / 当前场景状态 =================
+_NORM_STRIP_RE = re.compile(r'[\s，。！？、,.!?…~～\-—·:：;；"“”\'‘’\[\]【】|｜（）()]+')
+_ACTION_PAREN_RE = re.compile(r'[\(（].*?[\)）]')
+_Q_HINTS = ("什么", "怎么", "为什么", "哪", "几点", "多久", "多少", "是不是",
+            "好不好", "要不要", "行不行", "对不对", "吗")
+
+def _plain_text(text):
+    """去掉动作括号和标点，只留内容字，用于重复检测。"""
+    t = _ACTION_PAREN_RE.sub('', str(text or ""))
+    return _NORM_STRIP_RE.sub('', t).strip().lower()
+
+def _similar_text(a, b):
+    """两句话是不是“同一个意思”：完全一样、互相包含，或相似度 ≥ 0.82。"""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+        return True
+    try:
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.82
+    except Exception:
+        return False
+
+def _extract_questions(text):
+    """从她的一段话里挑出问句（问号、句尾“吗”、疑问词都算）。"""
+    t = _ACTION_PAREN_RE.sub('', str(text or ""))
+    out = []
+    for seg in re.split(r'(?<=[。！？?!…])', t):
+        seg = seg.strip()
+        if len(seg) < 3 or len(seg) > 40:
+            continue
+        core = seg.rstrip("。！？?!…~ ").strip()
+        if len(core) < 2:
+            continue
+        is_q = seg.rstrip().endswith(("？", "?")) or any(h in core for h in _Q_HINTS)
+        if is_q:
+            out.append(core[:24])
+    return out
+
+def _rebuild_asked_questions(messages=None):
+    """幂等地从“今天她说的话”里重建问过的问题清单，不调用模型。"""
+    now = get_bj_time()
+    if messages is None:
+        try:
+            messages = st.session_state.get("messages", [])
+        except Exception:
+            messages = []
+    found, keys = [], []
+    # 先并入今天已有的清单：聊天记录只保留最近 100 条，只靠重建会丢掉更早问过的问题
+    for q in load_asked_questions():
+        k = _plain_text(q)
+        if len(k) < 3 or any(_similar_text(k, old) for old in keys):
+            continue
+        keys.append(k)
+        found.append(q)
+    for m in (messages or []):
+        if m.get("role") != "assistant" or m.get("event"):
+            continue
+        dt = _parse_msg_time(m.get("time", ""), now)
+        if dt is None or dt.date() != now.date():
+            continue
+        for q in _extract_questions(m.get("content", "")):
+            k = _plain_text(q)
+            if len(k) < 3 or any(_similar_text(k, old) for old in keys):
+                continue
+            keys.append(k)
+            found.append(q)
+    found = found[-ASKED_Q_MAX:]
+    try:
+        with open(ASKED_Q_FILE, "w", encoding="utf-8") as f:
+            json.dump({"date": now.strftime("%Y-%m-%d"), "questions": found}, f, ensure_ascii=False)
+    except Exception:
+        pass
+    return found
+
+def load_asked_questions():
+    try:
+        with open(ASKED_Q_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("date") == get_bj_time().strftime("%Y-%m-%d"):
+            return [str(q).strip() for q in data.get("questions", []) if str(q).strip()]
+    except Exception:
+        pass
+    return []
+
+def _asked_questions_hint():
+    qs = load_asked_questions()
+    if not qs:
+        return ""
+    recent = "」「".join(qs[-8:])
+    return (f"\n【今天你已经问过的问题（禁止再问，换个说法也不行）】：「{recent}」\n"
+            "这些已经问过也聊过了，再提就是没话找话。要接话就说你已经知道的部分，或者直接做点别的。")
+
+def load_scene_state():
+    try:
+        with open(SCENE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("date") == get_bj_time().strftime("%Y-%m-%d"):
+            return data
+    except Exception:
+        pass
+    return {}
+
+def save_scene_state(scene="", done=None):
+    scene = str(scene or "").strip()[:80]
+    done_list = []
+    for x in (done or []):
+        x = str(x).strip()[:50]
+        if x and x not in done_list:
+            done_list.append(x)
+    done_list = done_list[-SCENE_MAX_DONE:]
+    if not scene and not done_list:
+        return {}
+    now = get_bj_time()
+    data = {"date": now.strftime("%Y-%m-%d"), "scene": scene, "done": done_list,
+            "updated_at": now.strftime("%Y-%m-%d %H:%M")}
+    try:
+        with open(SCENE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception:
+        pass
+    return data
+
+def _scene_hint():
+    data = load_scene_state()
+    scene = str(data.get("scene", "") or "").strip()
+    done = [str(x) for x in (data.get("done") or []) if str(x).strip()]
+    lines = []
+    if scene:
+        lines.append(f"【当前场景（必须顺着往下演，不要重新开场）】：{scene}")
+    if done:
+        lines.append("【今天已经聊定的事（不要再确认、不要再重问）】：" + "；".join(done))
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+def _recent_reply_signatures(limit=8):
+    sigs = []
+    for m in st.session_state.get("messages", [])[1:]:
+        if m.get("role") != "assistant" or m.get("event"):
+            continue
+        sigs.append(_plain_text(m.get("content", "")))
+    return [s for s in sigs if s][-limit:]
+
+def _repeat_issue(text):
+    """这句话有没有在重复：整句复读 / 又问了今天问过的问题。返回原因或 None。"""
+    if not str(text or "").strip():
+        return None
+    sig = _plain_text(text)
+    if len(sig) >= 5:
+        for old in _recent_reply_signatures(8):
+            if len(old) >= 5 and _similar_text(sig, old):
+                return "你这句话和刚才说过的几乎一模一样"
+    for q in _extract_questions(text):
+        k = _plain_text(q)
+        for old_q in load_asked_questions():
+            if _similar_text(k, _plain_text(old_q)):
+                return f"“{q[:18]}”这件事今天已经问过了"
+    return None
+
+def _stream_reply(context_messages, placeholder, max_tokens=120):
+    full = ""
+    response = client.chat.completions.create(
+        model="deepseek-chat", messages=context_messages,
+        temperature=1.0, stream=True, max_tokens=max_tokens)
+    for chunk in response:
+        delta = chunk.choices[0].delta.content
+        if delta:
+            full += delta
+            placeholder.markdown(full + "▌")
+    return full.strip()
+
+def _reply_with_guard(context_messages, placeholder, max_tokens=120):
+    """先正常回一句；如果她在复读或者重问今天问过的事，就带着纠正指令重生成一次。"""
+    text = _stream_reply(context_messages, placeholder, max_tokens)
+    issue = _repeat_issue(text) if text else None
+    if not issue:
+        return text
+    fix_prompt = (f"【纠正指令】{issue}。绝对不许重复，也不许换汤不换药地再问一次；"
+                  "直接接着宝宝最后那句话往下说：写一个新动作，或者说一件新信息，问句改成陈述句或干脆不问。")
+    try:
+        retry = _stream_reply(context_messages + [{"role": "system", "content": fix_prompt}], placeholder, max_tokens)
+        if retry:
+            return retry
+    except Exception:
+        pass
+    return text
+
+def _parse_learn_output(raw):
+    """解析“记忆 + SCENE 场景”两行输出，返回 (记忆文本, 场景dict 或 None)。"""
+    raw = str(raw or "").strip()
+    scene_data = None
+    kept = []
+    for line in [x.strip() for x in raw.splitlines() if x.strip()]:
+        m = re.match(r'^(?:SCENE|场景)\s*[:：]\s*(\{.*\})\s*$', line, re.IGNORECASE)
+        if m:
+            try:
+                obj = json.loads(m.group(1))
+            except Exception:
+                obj = None
+            if isinstance(obj, dict):
+                done_raw = obj.get("done")
+                scene_data = {
+                    "scene": str(obj.get("scene", "") or ""),
+                    "done": [str(x) for x in done_raw if str(x).strip()] if isinstance(done_raw, list) else [],
+                }
+            continue
+        if re.match(r'^(?:SCENE|场景)\s*[:：]', line, re.IGNORECASE):
+            continue
+        line = re.sub(r'^(?:记忆|MEMORY)\s*[:：]\s*', '', line, flags=re.IGNORECASE)
+        kept.append(line)
+    return "\n".join(kept).strip(), scene_data
 
 def _load_diary_meta():
     try:
@@ -649,7 +875,7 @@ def _diary_needs_refresh(last_msg_time):
 
 def _diary_context_snippets():
     """取今天聊天、今天的小插曲和长期记忆，让日记像真的发生过这一天的事"""
-    chat_snippet, event_snippet, last_msg_time = _today_chat_context()
+    chat_snippet, event_snippet, last_msg_time = _today_chat_context(max_lines=24)
     memory_lines = []
     try:
         memory_lines = ["- " + e[:50] for e in parse_memory_entries(load_profile())[-4:]]
@@ -884,6 +1110,7 @@ def _ask_event_script(direction_block, tier, milestone=False):
         sys_prompt = (load_profile() + f"\n【当前现实时间】：{now.strftime('%Y年%m月%d日 %H:%M')}。"
                       f"\n【当前时段：{slot_name}】{slot_rule}"
                       "\n【时间铁律】：如果现在不是 23 点到凌晨 5 点，绝对禁止出现“该睡了/去睡吧/晚安”。")
+        sys_prompt += _scene_hint() + _asked_questions_hint()
         extra = "（这是关系升级的重要时刻，台词要让关系明显更进一步）" if milestone else ""
         prompt = (
             f"【你和宝宝最近的真实对话】\n{scene}\n\n"
@@ -892,7 +1119,7 @@ def _ask_event_script(direction_block, tier, milestone=False):
             "【硬性要求】\n"
             "1. 必须顺着最后一句对话往下写，像同一场戏里自然发生的下一幕，不能突然换话题或换场景。\n"
             "2. 如果这个情绪方向和当前对话完全接不上（例如宝宝刚说要睡觉，就别写吃醋），就换成本次对话里最自然的情绪，标题一起改。\n"
-            "3. 不要复述宝宝刚说过的话；不要出现“剧情”“事件”“系统”“AI”这些词。\n"
+            "3. 不要复述宝宝刚说过的话，也不要问已经问过的问题；不要出现“剧情”“事件”“系统”“AI”这些词。\n"
             "4. 一共 2 到 3 句，每句不超过 20 个字；动作写在括号里、不超过 6 个字；句尾不用句号。\n"
             "5. 输出格式：第一行用【标题】开头加 4~8 字小标题；第二行用【台词】开头，句子之间用 | 分隔。\n"
             f"6. 台词要符合现在的时段：现在是{slot_name}，只做这个时间点该做的事，不要写和当前时间矛盾的场景。\n\n"
@@ -1220,6 +1447,14 @@ if "playing_game" not in st.session_state: st.session_state.playing_game = False
 if "user_msg_count" not in st.session_state: st.session_state.user_msg_count = 0 
 if "history_page" not in st.session_state: st.session_state.history_page = 0
 
+# 🌟 启动时按今天的聊天记录重建“她问过的问题”，页面一打开就知道哪些话不能再问
+if "asked_rebuilt" not in st.session_state:
+    try:
+        _rebuild_asked_questions(st.session_state.messages)
+    except Exception:
+        pass
+    st.session_state.asked_rebuilt = True
+
 st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
@@ -1284,6 +1519,20 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.caption("最近剧情：" + "　｜　".join(f"{h['time'][5:]} {h['title']}" for h in _ev_hist))
     else:
         st.caption("还没有触发过剧情…… 多陪她说说话吧。")
+
+    st.write("---")
+
+    st.write("**🧭 今日状态（自动维护，专治重复提问）**")
+    _sc_now = load_scene_state()
+    if _sc_now.get("scene"):
+        st.caption(f"当前场景：{_sc_now['scene']}")
+    if _sc_now.get("done"):
+        st.caption("已经聊定：" + "；".join(_sc_now["done"]))
+    _aq_now = load_asked_questions()
+    if _aq_now:
+        st.caption("今天已经问过（她不会再问）：" + "、".join(_aq_now[-5:]))
+    else:
+        st.caption("今天还没问过什么，可以放心让她找话题。")
 
     st.write("---")
 
@@ -1476,6 +1725,11 @@ with st.expander("🧠 点击展开：面板与设置"):
             if isinstance(data.get("event_state"), dict):
                 save_event_state(data["event_state"])
 
+            # 恢复备份后旧的场景/问题清单已经没意义了，删掉让它们按新记录重建
+            for _stale_path in (SCENE_FILE, ASKED_Q_FILE):
+                if os.path.exists(_stale_path):
+                    os.remove(_stale_path)
+
             save_memory(st.session_state.messages, merge=False); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
         except Exception: st.error("文件格式错误")
 
@@ -1495,10 +1749,18 @@ with st.expander("🧠 点击展开：面板与设置"):
         save_memory([]); st.session_state.affection = 50; save_affection(50)
         st.session_state.event_check_pending = False
         st.session_state.last_event = None
-        if os.path.exists(DIARY_FILE):
-            os.remove(DIARY_FILE)
-        if os.path.exists(EVENT_STATE_FILE):
-            os.remove(EVENT_STATE_FILE)
+        for _reset_path in (DIARY_FILE, DIARY_META_FILE):
+            if os.path.exists(_reset_path):
+                os.remove(_reset_path)
+        # 剧情进度重置为“当前档位”，而不是删掉文件：
+        # 删掉的话 last_tier 会回到 -1，清空后立刻被判定成升档，弹一段莫名其妙的里程碑剧情
+        save_event_state({"last_tier": affection_tier(50), "triggered": [], "last_trigger_ts": 0,
+                          "day": get_bj_time().strftime("%Y-%m-%d"), "count_today": 0, "history": []})
+        # 场景状态和“今天问过的问题”也一并清掉，不然她还会带着旧场景；
+        # 注意必须放在 save_memory 之后——save_memory 会顺手重建一份空清单
+        for _reset_path in (SCENE_FILE, ASKED_Q_FILE):
+            if os.path.exists(_reset_path):
+                os.remove(_reset_path)
         st.rerun()
 
 # ================= 8. 聊天与智能感知核心 =================
@@ -1557,6 +1819,29 @@ def run_chat():
                    "绝对禁止说“该睡了/睡了/去睡吧/晚安”，除非宝宝自己说要睡或者在熬夜补觉；"
                    "如果刚才还在聊睡觉，而现在是白天，就自然把话题带回此刻的事（吃饭、忙不忙、下午茶）。")
     sys_prompt += _time_gap_hint(get_bj_time())
+
+    # 🌟 今天早些时候聊过的内容：防止她隔一会儿就忘了，把问过的事再问一遍
+    _early_talk, _early_events, _ = _today_chat_context(max_lines=8, skip_recent=20)
+    if _early_talk:
+        sys_prompt += ("\n【今天早些时候聊过的内容（只用来回忆，不要逐句复述；"
+                       "已经问过、已经聊过的事不要再问一遍）】：\n" + _early_talk)
+    if _early_events:
+        sys_prompt += f"\n【今天已经发生的小插曲】：{_early_events}"
+
+    # 🌟 接话规则：这是“重复问晚饭吃什么”这类问题的根治法
+    sys_prompt += (
+        "\n【接话规则（最高优先级，必须遵守）】：\n"
+        "1. 回复前先看最后几条消息：宝宝刚说了什么、你们正在做什么。第一句必须直接接住他那句话，不许自顾自开新话题。\n"
+        "2. 绝对禁止没话找话式提问：“今天累不累”“在干嘛呢”“晚饭想吃什么”“吃饭了吗”“多喝热水”这类话，"
+        "只有你正在主动开启新话题、并且今天还没聊过的时候才允许出现一次；已经问过、已经聊过的，一个字都不许再提。\n"
+        "3. 同一个场景里不要重复问同一件事：已经说好做番茄炒蛋，就不要再问晚饭想吃什么，"
+        "而是接着把这件事往下演（洗菜、打蛋、嫌他站这儿碍事）。\n"
+        "4. 不要在对话中间突然重新开场，也不要自问自答；每一句台词都必须和上一句有直接关系。"
+    )
+
+    # 🌟 当前场景 / 今天已聊定的事 / 今天问过的问题：三重记忆，专治“转头就忘、反复确认”
+    sys_prompt += _scene_hint()
+    sys_prompt += _asked_questions_hint()
     
     user_city = load_city()
     weather_info = ""  
@@ -1576,13 +1861,28 @@ def run_chat():
             sleep_hint = "现在是深夜，可以温声细语地哄他早点睡。" if deep_night else "绝对禁止提'睡觉'、'晚安'、'该睡了'。"
             trigger_prompt = (f"【系统指令：⚠️ 现在的现实时间是 {time_str}，属于{slot_name}。"
                               f"{sleep_hint}{slot_rule}"
-                              "请按这个时间点自然地主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！】")
+                              "请按这个时间点自然地主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！"
+                              "不要问今天已经问过的问题（比如白天已经问过晚饭吃什么，就别再问）。】")
+            trigger_prompt += _scene_hint() + _asked_questions_hint()
             
-            context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-60:]) 
+            context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-60:]) 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
                 response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
                 proactive_msg = response.choices[0].message.content
+
+                # 🌟 主动开口也不许复读/重问：撞了就重生成一次
+                _p_issue = _repeat_issue(proactive_msg or "")
+                if _p_issue:
+                    try:
+                        _p_fix = f"【纠正指令】{_p_issue}。换个具体动作或新话题，绝对不许重复，也不许再问一遍。"
+                        response = client.chat.completions.create(
+                            model="deepseek-chat",
+                            messages=temp_messages + [{"role": "system", "content": _p_fix}],
+                            temperature=1.0, max_tokens=40)
+                        proactive_msg = response.choices[0].message.content or proactive_msg
+                    except Exception:
+                        pass
                 
                 chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
                 now_str = get_bj_time().strftime("%m-%d %H:%M")
@@ -1685,17 +1985,13 @@ def run_chat():
                 message_placeholder = st.empty()
                 full_response = ""
                 try:
-                    context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-100:])
+                    context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-100:])
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
 
-                    response = client.chat.completions.create(model="deepseek-chat", messages=context_messages, temperature=1.0, stream=True, max_tokens=120)
-                    
-                    for chunk in response:
-                        if chunk.choices[0].delta.content:
-                            full_response += chunk.choices[0].delta.content
-                            message_placeholder.markdown(full_response + "▌")
-                    
+                    # 🌟 生成回复；若发现复读/重问，会自动带纠正指令重生成一次
+                    full_response = _reply_with_guard(context_messages, message_placeholder)
+
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
@@ -1725,22 +2021,31 @@ def run_chat():
 
                     # 🌟 核心修复：只截取最近 10 条聊天记录给模型看，防止它把旧事当成新事
                     if st.session_state.user_msg_count % 4 == 0:
-                        recent_context = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-10:])
+                        recent_context = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-10:])
                         
                         learn_prompt = """
-                        请阅读最近这十句聊天记录，提取【绝对具体的核心事件或名字】作为记忆。
+                        请阅读最近这十句聊天记录，严格输出两行，不要序号、不要额外解释。
+
+                        第一行（记忆）：提取【绝对具体的核心事件或名字】。
                         【死命令】：
                         1. 绝对禁止出现任何全名，你自己就是“司徒静秋”，对方就是“宝宝”。
                         2. 必须是一个完整句子：谁做了什么、或约定了什么，禁止只写片段。
-                        3. 禁止使用“宝宝想听”、“宝宝觉得”这种没有实质内容的废话！
-                        4. 如果最近这几句话里，没有发生什么【全新的、之前没做过的事】，请直接输出“无”。
-                        5. 只输出一句话，不要带序号。
+                        3. 禁止“宝宝想听/宝宝觉得”这种废话。
+                        4. 如果最近没有【全新的、之前没做过的事】，第一行只输出“无”。
+                        5. 第一行只输出一句话。
+
+                        第二行（场景）：以 SCENE: 开头，输出一行 JSON（不要换行）：
+                        SCENE: {"scene":"你俩现在具体在做什么（大白话，20字内）","done":["今天已经聊定、以后不用再确认的事，最多3条"]}
+                        拿不准就输出 SCENE: {"scene":"","done":[]}
                         """
                         temp_messages = recent_context + [{"role": "user", "content": learn_prompt}]
-                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=60)
-                        new_memory = learn_response.choices[0].message.content.strip()
-                        
-                        if new_memory and len(new_memory) > 2:
+                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=140)
+                        _learn_raw = learn_response.choices[0].message.content
+                        new_memory, _scene_data = _parse_learn_output(_learn_raw)
+                        if _scene_data is not None:
+                            save_scene_state(_scene_data.get("scene", ""), _scene_data.get("done") or [])
+
+                        if new_memory and len(new_memory) > 2 and new_memory != "无":
                             updated_profile = auto_compress_memory(current_profile, new_memory)
                         else:
                             # 最近没什么新事，但如果长期记忆已经超过上限，也借这次机会压缩一下
