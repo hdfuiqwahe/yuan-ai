@@ -48,6 +48,84 @@ def get_bj_time():
     # 北京时间固定 UTC+8，用带时区的时间，避免 utcnow() 的废弃告警
     return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
 
+# 一天里每个时段该有的状态：她说的话必须对得上现在几点
+TIME_SLOTS = [
+    (5, 8, "清晨", "天刚亮，语气轻一点。可以提早饭、晨光、出门；除非宝宝刚说自己熬了通宵，否则别提睡觉。"),
+    (8, 11, "上午", "上午各自在忙。可以说工作、上课、早饭，语气利落些。绝对禁止说“该睡了/睡觉/晚安”。"),
+    (11, 13, "中午", "午饭时间。可以问他吃了什么、要不要午休，别催他睡。"),
+    (13, 17, "下午", "下午容易犯困。可以撒娇说困、提下午茶、问他忙不忙。绝对禁止说“该睡了/去睡吧/晚安”，除非宝宝自己说在熬夜补觉。"),
+    (17, 19, "傍晚", "下班/放学时间。可以问今天累不累、晚饭吃什么，别催睡。"),
+    (19, 22, "晚上", "晚上放松。聊今天的事、看剧、散步都行；只有宝宝说要睡，才顺着说早点休息。"),
+    (22, 23, "夜里", "开始犯困了。可以提醒他早点休息，但别急着赶他睡。"),
+    (23, 24, "深夜", "深夜了，温声细语哄宝宝去睡觉。"),
+    (0, 5, "深夜", "凌晨了，心疼宝宝熬夜，哄他睡；自己也困。"),
+]
+
+def get_time_slot(hour):
+    for start, end, name, rule in TIME_SLOTS:
+        if start <= hour < end:
+            return name, rule
+    return "夜里", "按当前时间自然说话。"
+
+def _parse_msg_time(t, now=None):
+    """解析消息时间：老记录是 %Y-%m-%d %H:%M，现在存的是 %m-%d %H:%M"""
+    s = str(t or "").strip()
+    if not s:
+        return None
+    now = now or get_bj_time()
+    # 没有年份的格式补上当前年份再解析，避免 strptime 的歧义告警
+    candidates = [
+        (s, "%Y-%m-%d %H:%M", True),
+        (s, "%Y-%m-%d %H:%M:%S", True),
+        (f"{now.year}-{s}", "%Y-%m-%d %H:%M", False),
+        (f"{now.year}-{s}", "%Y-%m-%d %H:%M:%S", False),
+    ]
+    for text, fmt, has_year in candidates:
+        try:
+            dt = datetime.datetime.strptime(text, fmt)
+        except Exception:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=now.tzinfo)
+        if not has_year and dt - now > datetime.timedelta(days=1):
+            dt = dt.replace(year=now.year - 1)
+        return dt
+    return None
+
+def _last_message_time():
+    try:
+        msgs = st.session_state.get("messages", [])
+    except Exception:
+        return None
+    now = get_bj_time()
+    for m in reversed(msgs):
+        if m.get("role") == "system":
+            continue
+        dt = _parse_msg_time(m.get("time", ""), now)
+        if dt:
+            return dt
+    return None
+
+def _time_gap_hint(now_dt):
+    """和上一条消息隔了很久时，提醒她场景已经变了，别硬接着上一幕演"""
+    last_dt = _last_message_time()
+    if not last_dt:
+        return ""
+    gap = (now_dt - last_dt).total_seconds() / 60.0
+    if gap < 120:
+        return ""
+    if gap >= 1440:
+        gap_text = f"距上一条消息已经 {int(gap // 1440)} 天多"
+    elif gap >= 60:
+        gap_text = f"距上一条消息已经 {gap / 60:.1f} 小时"
+    else:
+        gap_text = f"距上一条消息已经 {int(gap)} 分钟"
+    hint = (f"\n【时间断点】：{gap_text}。上一幕的场景（比如哄睡、吃饭、拌嘴）已经过去了，"
+            "不要接着上一幕硬演，先自然过渡到现在的时段；提到旧事时用“早上/刚才/昨晚”来指代。")
+    if (now_dt - last_dt).days >= 1:
+        hint += "今天已经是新的一天了。"
+    return hint
+
 # ================= 3. 记忆与配置 =================
 MEMORY_FILE = "chat_history.json"
 PROFILE_FILE = "ai_profile.txt"
@@ -510,7 +588,7 @@ def _diary_mood(aff):
 
 def _today_chat_context():
     """收集今天和宝宝的对话与今天的小插曲——日记必须扣着这些写"""
-    today = get_bj_time().strftime("%Y-%m-%d")
+    now = get_bj_time()
     timed_lines, untimed_lines, event_titles = [], [], []
     last_msg_time = ""
     try:
@@ -529,11 +607,11 @@ def _today_chat_context():
         if not txt:
             continue
         line = ("宝宝说：" if m.get("role") == "user" else "我说：") + txt[:80]
-        t = str(m.get("time", "") or "")
-        if t.startswith(today):
+        dt = _parse_msg_time(m.get("time", ""), now)
+        if dt is not None and dt.date() == now.date():
             timed_lines.append(line)
-            last_msg_time = max(last_msg_time, t)
-        elif not t:
+            last_msg_time = max(last_msg_time, dt.strftime("%Y-%m-%d %H:%M"))
+        elif dt is None:
             untimed_lines.append(line)
     lines = timed_lines if timed_lines else untimed_lines[-6:]
     return "\n".join(lines[-12:]), "、".join(event_titles[-4:]), last_msg_time
@@ -798,11 +876,14 @@ def _ask_event_script(direction_block, tier, milestone=False):
     if not scene_msgs: return None, []
     try:
         now = get_bj_time()
+        slot_name, slot_rule = get_time_slot(now.hour)
         scene = "\n".join(
             f"{'宝宝' if m['role'] == 'user' else '我'}：{str(m.get('content', ''))[:80]}"
             for m in scene_msgs
         )
-        sys_prompt = load_profile() + f"\n【当前现实时间】：{now.strftime('%Y年%m月%d日 %H:%M')}。"
+        sys_prompt = (load_profile() + f"\n【当前现实时间】：{now.strftime('%Y年%m月%d日 %H:%M')}。"
+                      f"\n【当前时段：{slot_name}】{slot_rule}"
+                      "\n【时间铁律】：如果现在不是 23 点到凌晨 5 点，绝对禁止出现“该睡了/去睡吧/晚安”。")
         extra = "（这是关系升级的重要时刻，台词要让关系明显更进一步）" if milestone else ""
         prompt = (
             f"【你和宝宝最近的真实对话】\n{scene}\n\n"
@@ -813,7 +894,8 @@ def _ask_event_script(direction_block, tier, milestone=False):
             "2. 如果这个情绪方向和当前对话完全接不上（例如宝宝刚说要睡觉，就别写吃醋），就换成本次对话里最自然的情绪，标题一起改。\n"
             "3. 不要复述宝宝刚说过的话；不要出现“剧情”“事件”“系统”“AI”这些词。\n"
             "4. 一共 2 到 3 句，每句不超过 20 个字；动作写在括号里、不超过 6 个字；句尾不用句号。\n"
-            "5. 输出格式：第一行用【标题】开头加 4~8 字小标题；第二行用【台词】开头，句子之间用 | 分隔。\n\n"
+            "5. 输出格式：第一行用【标题】开头加 4~8 字小标题；第二行用【台词】开头，句子之间用 | 分隔。\n"
+            f"6. 台词要符合现在的时段：现在是{slot_name}，只做这个时间点该做的事，不要写和当前时间矛盾的场景。\n\n"
             "【输出示例】\n【标题】舍不得你睡\n【台词】（拉住你的衣角）……| 再陪我一会儿……| 就一小会儿……"
         )
         res = client.chat.completions.create(
@@ -1469,7 +1551,12 @@ def run_chat():
     if aff >= 80: sys_prompt += f"\n【好感度状态：极好 (当前{aff}/100)】：热恋期，情意绵绵。"
     elif aff <= 30: sys_prompt += f"\n【好感度状态：危险 (当前{aff}/100)】：非常冷淡，回复极短。"
     
-    if hour >= 23 or hour < 5: sys_prompt += "\n【深夜警告】：深夜了！温声细语地哄宝宝去睡觉。"
+    slot_name, slot_rule = get_time_slot(hour)
+    sys_prompt += f"\n【当前时段：{slot_name}】{slot_rule}"
+    sys_prompt += ("\n【时间铁律】：只做这个时间点该做的事。如果现在不是 23 点到凌晨 5 点，"
+                   "绝对禁止说“该睡了/睡了/去睡吧/晚安”，除非宝宝自己说要睡或者在熬夜补觉；"
+                   "如果刚才还在聊睡觉，而现在是白天，就自然把话题带回此刻的事（吃饭、忙不忙、下午茶）。")
+    sys_prompt += _time_gap_hint(get_bj_time())
     
     user_city = load_city()
     weather_info = ""  
@@ -1485,7 +1572,11 @@ def run_chat():
         st.session_state.proactive_busy = True
         
         if not (1 <= hour < 6) and quota < 200:
-            trigger_prompt = f"【系统指令：⚠️ 现在的现实时间是 {time_str}，已经不是深夜了！请根据当前时间主动找宝宝聊一句。绝对禁止再提'睡觉'、'晚安'，除非现在是深夜。必须分成2到3句极短的短语，用标点符号隔开！】"
+            deep_night = hour >= 23 or hour < 5
+            sleep_hint = "现在是深夜，可以温声细语地哄他早点睡。" if deep_night else "绝对禁止提'睡觉'、'晚安'、'该睡了'。"
+            trigger_prompt = (f"【系统指令：⚠️ 现在的现实时间是 {time_str}，属于{slot_name}。"
+                              f"{sleep_hint}{slot_rule}"
+                              "请按这个时间点自然地主动找宝宝聊一句。必须分成2到3句极短的短语，用标点符号隔开！】")
             
             context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[-60:]) 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
