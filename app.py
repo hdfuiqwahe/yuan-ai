@@ -154,6 +154,17 @@ SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的�
 ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
 SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
 
+# 🌟 自动存档：定时把整套记忆拍一份本地快照，误操作 / 清空 / 崩溃都能回滚
+AUTOSAVE_DIR = "autosave"               # 存档目录（程序自己轮换，不用手动清）
+AUTOSAVE_KEEP = 12                      # 最多保留 12 份，最旧的自动删
+AUTOSAVE_MIN_SEC = 300                  # 至少隔 5 分钟存一份，避免每句话都写盘
+AUTOSAVE_INDEX = os.path.join(AUTOSAVE_DIR, "index.json")
+AUTOSAVE_FILES = [
+    MEMORY_FILE, PROFILE_FILE, VOICE_FILE, AVATAR_FILE, USER_AVATAR_FILE,
+    CITY_FILE, AFFECTION_FILE, QUOTA_FILE, DIARY_FILE, DIARY_META_FILE,
+    SETTINGS_FILE, EVENT_STATE_FILE, SCENE_FILE, ASKED_Q_FILE, MEMORY_ARCHIVE_FILE,
+]
+
 EVENT_TIER_NAMES = {0: "疏离期", 1: "平淡期", 2: "稳定期", 3: "热恋期"}
 
 # 🌟 好感度分档剧情池：每档 3~6 个事件，这一档全部触发过之后才开始重复
@@ -314,6 +325,12 @@ def save_memory(messages, merge=True):
     # 撤回/恢复/清空后也会自动跟着消息一起校正。
     try:
         _rebuild_asked_questions(merged)
+    except Exception:
+        pass
+
+    # 🌟 自动存档：最多每 5 分钟把整套记忆存一份快照（人设/好感度/剧情/场景都在里面）
+    try:
+        auto_save_snapshot()
     except Exception:
         pass
 
@@ -1291,6 +1308,134 @@ def save_settings(**kwargs):
     except Exception:
         pass
 
+# ================= 4.1 自动存档：整套记忆的本地快照 =================
+def _autosave_index():
+    """读取存档清单；清单丢了/坏了就按文件名重建（只读目录，不读文件内容）。"""
+    items = []
+    try:
+        with open(AUTOSAVE_INDEX, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            items = [d for d in data if isinstance(d, dict) and d.get("file")]
+    except Exception:
+        items = []
+    items = [d for d in items if os.path.exists(os.path.join(AUTOSAVE_DIR, d["file"]))]
+    if not items and os.path.isdir(AUTOSAVE_DIR):
+        for fn in os.listdir(AUTOSAVE_DIR):
+            if not (fn.startswith("autosave_") and fn.endswith(".json")):
+                continue
+            ts = fn[len("autosave_"):-len(".json")]
+            saved = f"{ts[0:4]}-{ts[4:6]}-{ts[6:8]} {ts[9:11]}:{ts[11:13]}:{ts[13:15]}"
+            items.append({"file": fn, "saved_at": saved, "chat_count": 0, "affection": 0})
+    items.sort(key=lambda d: str(d.get("saved_at", "")))
+    return items
+
+def list_autosaves():
+    """返回 [(路径, 时间字符串, 消息条数, 好感度)]，最新的在前。"""
+    out = []
+    for d in reversed(_autosave_index()):
+        out.append((os.path.join(AUTOSAVE_DIR, d["file"]), str(d.get("saved_at", "")),
+                    int(d.get("chat_count", 0) or 0), int(d.get("affection", 0) or 0)))
+    return out
+
+def auto_save_snapshot(force=False):
+    """把当前所有记忆文件打包成一份快照。非强制时按 AUTOSAVE_MIN_SEC 节流。
+    返回快照路径；因为节流或其他原因没存则返回 None。"""
+    try:
+        now = get_bj_time()
+        os.makedirs(AUTOSAVE_DIR, exist_ok=True)
+        items = _autosave_index()
+        if items and not force:
+            newest_path = os.path.join(AUTOSAVE_DIR, items[-1]["file"])
+            try:
+                if now.timestamp() - os.path.getmtime(newest_path) < AUTOSAVE_MIN_SEC:
+                    return None
+            except OSError:
+                pass
+        files = {}
+        for name in AUTOSAVE_FILES:
+            try:
+                if os.path.exists(name):
+                    with open(name, "r", encoding="utf-8") as f:
+                        files[name] = f.read()
+            except Exception:
+                continue
+        if not files:
+            return None
+        saved_at = now.strftime("%Y-%m-%d %H:%M:%S")
+        fname = f"autosave_{now.strftime('%Y%m%d_%H%M%S')}_{int(now.timestamp() * 1000) % 1000:03d}.json"
+        target = os.path.join(AUTOSAVE_DIR, fname)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "saved_at": saved_at, "files": files}, f, ensure_ascii=False)
+        os.replace(tmp, target)
+        chat_count, affection = 0, 50
+        try:
+            chat_count = len(json.loads(files.get(MEMORY_FILE, "[]")))
+        except Exception:
+            pass
+        try:
+            affection = int((files.get(AFFECTION_FILE) or "50").strip() or 50)
+        except Exception:
+            pass
+        items.append({"file": fname, "saved_at": saved_at,
+                      "chat_count": chat_count, "affection": affection})
+        while len(items) > AUTOSAVE_KEEP:
+            old = items.pop(0)
+            try:
+                os.remove(os.path.join(AUTOSAVE_DIR, old["file"]))
+            except OSError:
+                pass
+        with open(AUTOSAVE_INDEX, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        return target
+    except Exception:
+        return None
+
+def _reload_session_from_disk():
+    """恢复存档 / 导入记忆后，把内存里的会话状态和磁盘对齐。"""
+    profile = load_profile()
+    chat = load_memory()
+    st.session_state.messages = [{"role": "system", "content": profile}] + chat
+    st.session_state.affection = load_affection()
+    st.session_state.last_event = None
+    st.session_state.event_check_pending = False
+    st.session_state.playing_game = False
+    st.session_state.history_page = 0
+    st.session_state.asked_rebuilt = False
+    st.session_state.last_interaction = time.time()
+    st.session_state.user_msg_count = len([m for m in chat if m.get("role") == "user"])
+    _saved = load_settings()
+    st.session_state.voice_enabled = bool(_saved.get("voice_enabled", True))
+    st.session_state.disable_auto = bool(_saved.get("disable_auto", False))
+    st.session_state.event_enabled = bool(_saved.get("event_enabled", True))
+    st.session_state.event_context_fit = bool(_saved.get("event_context_fit", True))
+    try:
+        _rebuild_asked_questions(chat)
+    except Exception:
+        pass
+
+def restore_autosave(path):
+    """从一份快照恢复全部记忆文件；只认白名单文件，防止被伪造的存档写到别处。"""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            bundle = json.load(f)
+        files = bundle.get("files")
+        if not isinstance(files, dict) or not files:
+            return False
+        for name, content in files.items():
+            if name not in AUTOSAVE_FILES or not isinstance(content, str):
+                continue
+            try:
+                with open(name, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except Exception:
+                pass
+        _reload_session_from_disk()
+        return True
+    except Exception:
+        return False
+
 @st.cache_data(ttl=3600)
 def get_weather(city):
     if not city: return ""
@@ -1609,6 +1754,31 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", width="stretch")
 
     st.write("---")
+    st.write("**💾 自动存档（每 5 分钟自动存，最多留 12 份）**")
+    _snaps = list_autosaves()
+    if st.button("💾 立即存一份快照", width="stretch"):
+        _snap_path = auto_save_snapshot(force=True)
+        if _snap_path:
+            st.success(f"已存档：{os.path.basename(_snap_path)}")
+            time.sleep(0.8)
+            st.rerun()
+        else:
+            st.error("存档失败：请检查当前目录是否可写")
+    if _snaps:
+        _snap_labels = [f"{_t}　·　{_n} 条消息　·　好感度 {_a}" for (_p, _t, _n, _a) in _snaps]
+        _snap_sel = st.selectbox("选择要回滚到的存档（最新的在最上面）", _snap_labels, key="autosave_pick")
+        if st.button("⏪ 恢复选中的存档", width="stretch"):
+            _snap_idx = _snap_labels.index(_snap_sel)
+            if restore_autosave(_snaps[_snap_idx][0]):
+                st.success("已回滚到该存档！")
+                time.sleep(1)
+                st.rerun()
+            else:
+                st.error("恢复失败：存档文件可能已损坏")
+    else:
+        st.caption("还没有存档，随便聊几句，她就会自动帮你存第一份。")
+
+    st.write("---")
     _mem_entries = parse_memory_entries(load_profile())
     st.caption(f"🧠 长期记忆：{len(_mem_entries)}/{MEMORY_MAX_ENTRIES} 条（满了会自动把早期记忆合并压缩，不删细节）")
     if st.button("🧠 立即压缩早期记忆（合并重复，保留最近）", width="stretch"):
@@ -1745,6 +1915,11 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.success("设定已保存！")
         
     if st.button("🧹 清空所有记忆（分手）"):
+        # 清空前先强制存一份快照，万一手滑还能从自动存档里捞回来
+        try:
+            auto_save_snapshot(force=True)
+        except Exception:
+            pass
         st.session_state.messages = [{"role": "system", "content": current_profile_text}]
         save_memory([]); st.session_state.affection = 50; save_affection(50)
         st.session_state.event_check_pending = False
