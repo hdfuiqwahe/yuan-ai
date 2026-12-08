@@ -1958,36 +1958,85 @@ INTIMATE_ACTIONS = {
     ],
 }
 
+# 🕰️ 撒娇也看场合：聊正事/难过/紧张时不许闹；拌嘴、说不过你的时候可以用“堵嘴吻”
+INTIMATE_TEASE_COOLDOWN_SEC = 180      # 堵嘴吻比普通撒娇可以勤一点（3 分钟）
+INTIMATE_TEASE_CHANCE = 0.55
+INTIMATE_TEASE_ACTIONS = [
+    "（说不过你，干脆凑过去堵住你的嘴）",
+    "（被你气笑，抬手捂住你的嘴）",
+    "（恼羞成怒，凑上去亲了你一下，把你后面的话堵回去）",
+    "（伸手捏住你的脸，凑近亲了一口）",
+    "（不服气地凑过来亲你，堵住你没说完的话）",
+    "（捂住你的嘴，自己先绷不住笑了）",
+]
+INTIMATE_SERIOUS_WORDS = (
+    "上班", "工作", "加班", "面试", "考试", "开会", "老板", "领导", "同事",
+    "生病", "发烧", "医院", "吃药", "难受", "难过", "不开心", "委屈", "想哭",
+    "吵架", "冷战", "分手", "道歉", "压力", "焦虑", "房租", "工资", "贷款",
+    "辞职", "被骂", "挨骂", "正事", "商量", "怎么办", "不舒服", "头疼", "生气",
+)
+INTIMATE_TEASE_WORDS = (
+    "哼", "讨厌", "坏蛋", "欺负", "说不过", "嘴硬", "顶嘴", "抬杠", "欠揍",
+    "不理你", "你坏", "过分", "逗我", "笑我",
+)
+
+def _intimate_context(texts):
+    """看最近几条聊天，判断此刻适不适合撒娇。返回 (ok, tease)。纯函数，方便单独测试。
+    ok=False 表示在聊正经事/难过的事，不许闹；tease=True 表示在拌嘴，可以用堵嘴吻。"""
+    clean = []
+    for t in (texts or []):
+        if not t:
+            continue
+        t = str(t).strip()
+        if not t:
+            continue
+        # 她之前发过的纯动作气泡不算台词，免得把“挠你腰”误判成拌嘴
+        if re.fullmatch(r"[（(][^（）()]*[）)]", t):
+            continue
+        clean.append(t)
+    if not clean:
+        return True, False
+    tail = " ".join(clean[-2:])
+    if any(w in tail for w in INTIMATE_SERIOUS_WORDS):
+        return False, False
+    return True, any(w in " ".join(clean[-4:]) for w in INTIMATE_TEASE_WORDS)
+
 def _intimate_action_for(tier, last_text, reply_text, roll, now_ts, last_ts,
-                         pick=0, enabled=True):
-    """纯决策函数：返回她这一下要用的小动作，或 None。不依赖 streamlit，方便单独测试。"""
-    if not enabled:
+                         pick=0, enabled=True, context_ok=True, tease=False):
+    """纯决策函数：返回她这一下要用的小动作，或 None。不依赖 streamlit，方便单独测试。
+    context_ok=False 时一律不动；tease=True 时用“堵嘴吻”那一组动作。"""
+    if not enabled or not context_ok:
         return None
     try:
-        if now_ts - float(last_ts or 0) < INTIMATE_COOLDOWN_SEC:
+        tier = int(tier)
+        cooldown = INTIMATE_TEASE_COOLDOWN_SEC if tease else INTIMATE_COOLDOWN_SEC
+        if now_ts - float(last_ts or 0) < cooldown:
             return None
     except Exception:
         return None
-    try:
-        chance = INTIMATE_CHANCE.get(int(tier), 0.0)
-    except Exception:
-        return None
+    if tease:
+        if tier < 2:
+            return None
+        chance, pool_all = INTIMATE_TEASE_CHANCE, INTIMATE_TEASE_ACTIONS
+    else:
+        chance, pool_all = INTIMATE_CHANCE.get(tier, 0.0), INTIMATE_ACTIONS.get(tier, [])
     if chance <= 0 or roll >= chance:
         return None
     # 这句话里已经有身体动作了，就不叠加，免得同一句里两三个动作
-    if re.search(r"[（(][^）)]*(亲|抱|挠|蹭|戳|捏|靠|吻)[^）)]*[）)]", reply_text or ""):
+    if re.search(r"[（(][^）)]*(亲|抱|挠|蹭|戳|捏|靠|吻|捂)[^）)]*[）)]", reply_text or ""):
         return None
-    pool = [a for a in INTIMATE_ACTIONS.get(int(tier), []) if a != last_text]
+    pool = [a for a in pool_all if a != last_text]
     if not pool:
         return None
     return pool[int(pick) % len(pool)]
 
-def _maybe_intimate_action(reply_text):
-    """按好感度、冷却时间随机决定是否追加一个小动作（返回动作文本或 None）。"""
+def _maybe_intimate_action(reply_text, recent_texts=None):
+    """按好感度、场合、冷却时间随机决定是否追加一个小动作（返回动作文本或 None）。"""
     if not st.session_state.get("intimate_enabled", True):
         return None
     try:
         tier = affection_tier(st.session_state.get("affection", load_affection()))
+        ok, tease = _intimate_context(recent_texts or [])
         return _intimate_action_for(
             tier,
             str(st.session_state.get("last_intimate_text", "") or ""),
@@ -1997,6 +2046,8 @@ def _maybe_intimate_action(reply_text):
             st.session_state.get("last_intimate_ts", 0) or 0,
             pick=random.randint(0, 10000),
             enabled=True,
+            context_ok=ok,
+            tease=tease,
         )
     except Exception:
         return None
@@ -2209,7 +2260,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v10")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v11")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2405,7 +2456,8 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.session_state.intimate_enabled = _int_now
         save_settings(intimate_enabled=_int_now)
     st.caption("热恋期约 45% 的回复后会来一下（亲脸、挠腰、靠肩），最少隔 8 分钟；"
-               "好感度低时她只会害羞地别过脸。她本来也会在台词里自然带小动作。")
+               "**会看场合**：聊正事 / 你难过时她绝不会闹；拌嘴、你说不过她的时候，"
+               "她会恼羞成怒地凑过来“堵嘴吻”把你话堵回去。")
 
     st.write("---")
 
@@ -2801,12 +2853,16 @@ def run_chat():
         "\n【失败回退】：如果系统刚才出过错（比如只回了“方才走神了”），就当自己刚才走神，别编造刚才聊过什么。"
     )
 
-    # 💋 主动撒娇：她不用每次都等宝宝开口，偶尔会自己凑过来
+    # 💋 主动撒娇：她不用每次都等宝宝开口，偶尔会自己凑过来（但要分场合）
     sys_prompt += (
-        "\n【主动撒娇（别滥用）】：你对宝宝的亲近不用每次都等他开口——偶尔可以主动做个小动作，"
+        "\n【主动撒娇（别滥用，必须分场合）】：你对宝宝的亲近不用每次都等他开口——偶尔可以主动做个小动作，"
         "比如凑过去亲一下他的脸、伸手挠他腰侧、拉他袖子、把头靠在他肩上、捏他的脸。"
         "用括号里的短动作写在台词前面或中间，一次最多一个动作；不要每句都做，也不要反复用同一个动作。"
-        "他明显在忙、在难过、或者气氛不适合的时候不要闹。"
+        "\n① 绝对禁止乱来：他正在聊正事（工作、考试、面试、钱、家里的事）、在难过/生病/受了委屈、"
+        "或者气氛严肃紧张的时候，绝对不要做任何亲昵小动作，好好说话安慰他就够了。"
+        "\n② 拌嘴专属：如果是你被他逗急了、说不过他了（比如他说“你明明就是吃醋了”“你讲不过我吧”），"
+        "你可以恼羞成怒地凑过去亲他一下、或者捂住他的嘴，把他后面的话堵回去——这种“堵嘴吻”只在这种时候用，偶尔一次就好。"
+        "\n③ 平时撒娇点到为止，别让动作抢了话的戏。"
     )
 
     st.session_state.messages[0]["content"] = sys_prompt
@@ -3030,7 +3086,8 @@ def handle_chat_input(prompt):
                                                           "time": now_str, "photo": _photo_b64})
 
                     # 💋 随机亲密小动作：她偶尔会自己凑过来亲一下／挠一下，不用等宝宝开口
-                    _intimate = _maybe_intimate_action(" ".join(valid_chunks))
+                    _recent = [m.get("content", "") for m in st.session_state.messages[1:][-4:]]
+                    _intimate = _maybe_intimate_action(" ".join(valid_chunks), _recent)
                     if _intimate:
                         st.session_state.messages.append({"role": "assistant", "content": _intimate, "time": now_str})
                         st.session_state.last_intimate_ts = time.time()
