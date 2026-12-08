@@ -168,13 +168,17 @@ PHOTO_COMMANDS = ("/发照片", "/自拍", "/拍张照", "发照片", "发张照
 PHOTO_KEYWORDS = ("发张照片", "发个照片", "发照片", "自拍", "看看你", "长什么样", "你的样子",
                   "拍张照", "来张照片", "发张图")
 # 📷 她的固定长相（默认按你给的参考图写；面板里可以随时改）
-PHOTO_LOOK = ("同一个女孩：20岁左右的中国女孩，淡紫色长卷发、齐刘海，皮肤白皙通透，"
-              "浅灰紫色美瞳、眼睛大而明亮，眼妆精致、唇色淡粉，五官精致像cosplay写真里的少女；"
+PHOTO_LOOK = ("同一个女孩：20岁左右的中国女孩，淡紫色长卷发、发尾微卷，齐刘海，皮肤白皙通透，"
+              "浅灰紫色美瞳、眼睛大而明亮，娃娃感妆容、唇色淡粉；"
               "头戴白色百合花与黑蕾丝发饰，穿黑白配色、带蕾丝花边的洛丽塔风连衣裙，"
               "深色背景、氛围偏暗调")
-# 📷 出片风格：精致写真感，而不是“随手拍的糊照”
-PHOTO_STYLE_TEXT = ("高清人像写真质感：柔和打光、浅景深，发丝、蕾丝和花朵细节清晰，"
-                    "皮肤通透有光泽，画面干净精致，像精修的cosplay写真")
+# 📷 她的自我认知：让她知道自己长这样（聊天里能自然说出自己的打扮，而不是胡编）
+PHOTO_APPEARANCE = ("你今年20岁。你的样子：淡紫色长卷发、齐刘海，皮肤很白，浅灰紫色的眼睛，"
+                    "眼睛大，妆容偏娃娃感、唇色淡粉；头上戴白色百合花和黑蕾丝发饰，"
+                    "平时穿黑白配色、带蕾丝花边的洛丽塔风裙子。别人见到你，会觉得你像cosplay写真里的少女。")
+# 📷 出片风格：手机随手拍的真实生活照，而不是“影楼精修/AI 塑料感”
+PHOTO_STYLE_TEXT = ("真实手机随手拍的人像照片：自然光或室内暖光，真实皮肤质感、能看到毛孔和细小瑕疵，"
+                    "轻微噪点，生活抓拍感；不要影楼打光，不要磨皮滤镜，不要塑料皮肤")
 # 📷 机位随机：让每张照片的构图都不一样
 PHOTO_SHOTS = (
     "举着手机前置自拍，脸占画面一半，背景是有点暗的房间",
@@ -187,7 +191,8 @@ PHOTO_SHOTS = (
 # 📷 反向约束（免费模型没有 negative_prompt，只能写进提示词里）
 PHOTO_NEG = ("不要文字，不要水印，不要logo，不要多人，不要暴露，不要五官变形，"
              "不要多余的手指或畸形的手，不要塑料磨皮到没有皮肤质感，"
-             "不要插画，不要CG，不要3D渲染感，不要卡通")
+             "不要插画，不要CG，不要3D渲染感，不要卡通，不要AI感，不要动漫感，"
+             "不要影楼写真感，不要过度磨皮，不要假面感，不要完美对称脸")
 
 # 🌟 自动存档：定时把整套记忆拍一份本地快照，误操作 / 清空 / 崩溃都能回滚
 AUTOSAVE_DIR = "autosave"               # 存档目录（程序自己轮换，不用手动清）
@@ -532,7 +537,8 @@ def apply_full_backup(data):
     _saved = data.get("settings")
     _clean = {}
     if isinstance(_saved, dict):
-        _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled")
+        _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled",
+                    "photo_ref_direct", "photo_ref_off")
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
         if isinstance(_saved.get("photo_look"), str) and _saved["photo_look"].strip():
             _clean["photo_look"] = _saved["photo_look"].strip()
@@ -547,6 +553,8 @@ def apply_full_backup(data):
         st.session_state.photo_enabled = bool(_clean.get("photo_enabled", st.session_state.get("photo_enabled", True)))
         st.session_state.photo_look = str(_clean.get("photo_look") or st.session_state.get("photo_look") or PHOTO_LOOK)
         st.session_state.photo_ref_url = str(_clean.get("photo_ref_url") or st.session_state.get("photo_ref_url") or "")
+        st.session_state.photo_ref_direct = bool(_clean.get("photo_ref_direct", st.session_state.get("photo_ref_direct", False)))
+        st.session_state.photo_ref_off = bool(_clean.get("photo_ref_off", st.session_state.get("photo_ref_off", False)))
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -1740,10 +1748,62 @@ def _keep_photo_file(raw_bytes):
 
 def _photo_ref_url():
     try:
+        if st.session_state.get("photo_ref_off") or load_settings().get("photo_ref_off"):
+            return ""
         return str(st.session_state.get("photo_ref_url")
-                   or load_settings().get("photo_ref_url") or "").strip()
+                   or load_settings().get("photo_ref_url")
+                   or _repo_photo_ref_url() or "").strip()
     except Exception:
         return ""
+
+def _repo_photo_ref_url():
+    """仓库根目录里有 her_photo_ref.jpg 就自动当参考图（不用再手动上传/填链接）。"""
+    try:
+        cached = st.session_state.get("_ref_auto_url")
+        if cached:
+            return cached
+        if not (GITHUB_TOKEN and GITHUB_REPO):
+            return ""
+        branch = str(st.session_state.get("_ref_auto_branch") or "")
+        if not branch:
+            api = f"https://api.github.com/repos/{GITHUB_REPO}"
+            h = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+            branch = str(requests.get(api, headers=h, timeout=10).json().get("default_branch") or "main")
+            st.session_state["_ref_auto_branch"] = branch
+        url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{branch}/{PHOTO_REF_NAME}"
+        r = requests.get(url, timeout=10)
+        if r.status_code == 200 and r.content and len(r.content) > 2000:
+            st.session_state["_ref_auto_url"] = url
+            return url
+    except Exception:
+        pass
+    return ""
+
+def _photo_ref_direct():
+    """开启后她发照片直接用参考图原图（真实，但每次一样），不再现画。"""
+    try:
+        return bool(st.session_state.get("photo_ref_direct")
+                    if "photo_ref_direct" in st.session_state
+                    else load_settings().get("photo_ref_direct"))
+    except Exception:
+        return False
+
+def set_avatar_from_ref_bytes(raw):
+    """把参考图裁成头像（人物偏上方取景），设为她的头像。"""
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        w, h = img.size
+        side = min(w, h)
+        top = int(h * 0.06)
+        left = int((w - side) / 2)
+        img = img.crop((left, top, left + side, top + side))
+        img.thumbnail((160, 160))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=82)
+        save_avatar("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+        return True
+    except Exception:
+        return False
 
 def _photo_provider_available():
     """有智谱文生图，或者有配置好的参考图（参考图生图不依赖智谱）。"""
@@ -1800,9 +1860,17 @@ def generate_her_photo(hint=""):
     scene = _photo_scene_prompt(hint)
     raw = None
     ref_url = _photo_ref_url()
-    if ref_url:
-        i2i_prompt = (f"保持参考图里同一个女孩的长相：相同的脸型、五官、发色、瞳色和妆容，不要换人。"
-                      f"{PHOTO_STYLE_TEXT}。构图：{shot}。画面：{scene}。{PHOTO_NEG}")
+    if ref_url and _photo_ref_direct():
+        try:
+            _dr = requests.get(ref_url, timeout=30)
+            if _dr.status_code == 200 and _dr.content and len(_dr.content) > 2000:
+                raw = _dr.content
+        except Exception:
+            raw = None
+    if not raw and ref_url:
+        i2i_prompt = (f"参考图是同一个女孩的真实照片。保持她的长相：相同的脸型、五官比例、发色、瞳色和妆容，不要换人。"
+                      f"把参考图拍成一张新的真实手机随手拍照片。{PHOTO_STYLE_TEXT}。"
+                      f"构图：{shot}。画面：{scene}。{PHOTO_NEG}")
         raw = _pollinations_img2img(ref_url, i2i_prompt)
     if not raw:
         if not client_vision:
@@ -2018,6 +2086,10 @@ if "photo_look" not in st.session_state:
     st.session_state.photo_look = str(_SAVED.get("photo_look", "") or PHOTO_LOOK)
 if "photo_ref_url" not in st.session_state:
     st.session_state.photo_ref_url = str(_SAVED.get("photo_ref_url", "") or "")
+if "photo_ref_direct" not in st.session_state:
+    st.session_state.photo_ref_direct = bool(_SAVED.get("photo_ref_direct", False))
+if "photo_ref_off" not in st.session_state:
+    st.session_state.photo_ref_off = bool(_SAVED.get("photo_ref_off", False))
 if "last_photo_ts" not in st.session_state:
     st.session_state.last_photo_ts = 0
 if "event_check_pending" not in st.session_state:
@@ -2055,7 +2127,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v7")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v8")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2208,16 +2280,39 @@ with st.expander("🧠 点击展开：面板与设置"):
                     except Exception as _e:
                         st.error(f"识别失败：{_e}")
 
-    if _photo_ref_url():
-        st.caption("✅ 参考图固定长相：已开启（图生图偶尔会被免费接口限流，失败会自动退回智谱文生图）")
+    if st.button("设成她的头像（真实照片）", width="stretch"):
+            if set_avatar_from_ref_bytes(_ref_up.getvalue()):
+                st.success("她的头像已换成这张照片")
+                time.sleep(0.4)
+                st.rerun()
+            else:
+                st.error("换头像失败，换张图试试")
+
+    _ref_now = _photo_ref_url()
+    if _ref_now:
+        _src = "仓库里的 her_photo_ref.jpg（自动识别）" if _ref_now == _repo_photo_ref_url() else "你上传的参考图"
+        st.caption(f"✅ 参考图固定长相：已开启 · 来源：{_src}")
+        _pd_now = _photo_ref_direct()
+        _pd_new = st.toggle("发照片直接用这张原图（真，但每次一样）", value=_pd_now)
+        if _pd_new != _pd_now:
+            st.session_state.photo_ref_direct = _pd_new
+            save_settings(photo_ref_direct=_pd_new)
         if st.button("关闭参考图（回到纯文字生成）", width="stretch"):
+            st.session_state.photo_ref_off = True
             st.session_state.photo_ref_url = ""
-            save_settings(photo_ref_url="")
+            save_settings(photo_ref_off=True, photo_ref_url="")
             st.success("已关闭参考图")
+    elif _repo_photo_ref_url():
+        st.caption("仓库里已经识别到 her_photo_ref.jpg，但参考图当前处于关闭状态。")
+        if st.button("重新启用参考图", width="stretch"):
+            st.session_state.photo_ref_off = False
+            save_settings(photo_ref_off=False)
+            st.rerun()
     else:
-        st.caption("💡 想让她长得和参考图一样：上传图 → 点「存到 GitHub 固定长相」。"
-                   "（仓库要是 Public 的，参考图链接才能被图生图读到）"
-                   "免费图生图偶尔限流，失败会退回智谱文生图，长相一致性会差一些。")
+        st.caption("💡 想让她长得和参考图一样：把 her_photo_ref.jpg 传到仓库根目录"
+                   "（Add file → Upload files），刷新后会自动识别并开启；"
+                   "也可以在下面上传后点「存到 GitHub 固定长相」。"
+                   "（仓库要是 Public 的，参考图链接才能被图生图读到）")
 
     st.write("---")
 
@@ -2582,6 +2677,10 @@ def run_chat():
     # 🌟 当前场景 / 今天已聊定的事 / 今天问过的问题：三重记忆，专治“转头就忘、反复确认”
     sys_prompt += _scene_hint()
     sys_prompt += _asked_questions_hint()
+
+    # 🪞 她知道自己长什么样：聊天里被问到外貌/穿搭时不胡编
+    if st.session_state.get("photo_enabled", True):
+        sys_prompt += f"\n【你的样子（自我认知，别主动背诵）】：{PHOTO_APPEARANCE}"
 
     # 📷 她会发照片：允许她在合适的时机真的拍一张发过来（不要滥用）
     if _photo_provider_available() and st.session_state.get("photo_enabled", True):
