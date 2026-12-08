@@ -270,10 +270,23 @@ def load_profile():
         with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(DEFAULT_PROFILE)
         return DEFAULT_PROFILE
 
+def _dedupe_exact(messages, window=6):
+    """同一个角色、同一句内容、同一分钟的消息只保留第一次。
+    只清理“紧挨着出现的重复”（window 条以内），不会误伤正常重复说的话。"""
+    out = []
+    for m in messages:
+        key = (m.get("role"), m.get("content"), m.get("time", ""))
+        if key in {(x.get("role"), x.get("content"), x.get("time", "")) for x in out[-window:]}:
+            continue
+        out.append(m)
+    return out
+
 def load_memory():
     if os.path.exists(MEMORY_FILE):
         with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-            try: return [msg for msg in json.load(f) if msg.get("role") != "system"]
+            try:
+                msgs = [msg for msg in json.load(f) if msg.get("role") != "system"]
+                return _dedupe_exact(msgs)
             except: return []
     return []
 
@@ -285,6 +298,9 @@ def save_memory(messages, merge=True):
             if "time" in msg: clean_msg["time"] = msg["time"]
             if "event" in msg: clean_msg["event"] = msg["event"]
             clean_messages.append(clean_msg)
+
+    # 🧹 落盘前先去重：同一分钟、同一角色的同一句话只留一条（防重复回放 / 多标签重复落盘）
+    clean_messages = _dedupe_exact(clean_messages)
 
     # 🌟 多标签页写保护：先把磁盘上别人写的新消息并进来，再整体落盘，
     # 这样后保存的标签页不会把另一个标签页刚说的话覆盖掉。
@@ -314,6 +330,9 @@ def save_memory(messages, merge=True):
             _fm = {"role": fm["role"], "content": fm["content"], "time": fm.get("time", "")}
             if "event" in fm: _fm["event"] = fm["event"]
             merged.insert(pos, _fm)
+
+        # 磁盘上的旧重复也一并清掉
+        merged = _dedupe_exact(merged)
 
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(merged[-300:], f, ensure_ascii=False, indent=2)
@@ -1942,6 +1961,17 @@ with st.expander("🧠 点击展开：面板与设置"):
 def run_chat():
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
+
+    # 🧹 每次刷新前先做一次精确去重：旧版本/多标签页留下的重复记录自动清掉并写回
+    if len(st.session_state.messages) > 2:
+        _head = st.session_state.messages[:1]
+        _body = _dedupe_exact(st.session_state.messages[1:])
+        if len(_body) != len(st.session_state.messages) - 1:
+            st.session_state.messages = _head + _body
+            try:
+                save_memory(st.session_state.messages)
+            except Exception:
+                pass
     
     display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
     latest_idx = len(st.session_state.messages) - 1
@@ -2074,7 +2104,14 @@ def run_chat():
         st.session_state.proactive_busy = False
         st.rerun() 
 
-    if prompt := st.chat_input("给 司徒静秋 发消息…（发 /撤回 可撤回上一条）"):
+def handle_chat_input(prompt):
+    """处理一条用户消息（建消息、生成回复、落盘）。
+    ⚠️ 由主脚本直接调用，绝对不要塞进 run_every 的 fragment：
+    fragment 每 60 秒自动重跑，输入框跟着重跑时，同一次提交可能被投递两遍。"""
+    current_avatar = load_avatar()
+    current_user_avatar = load_user_avatar()
+
+    if prompt:
         st.session_state.last_interaction = time.time()
         st.session_state.proactive_busy = False
 
@@ -2246,3 +2283,10 @@ if disable_auto:
     run_chat()
 else:
     st.fragment(run_every=60)(run_chat)()
+
+# 💬 输入框放在主脚本里（fragment 之外）：
+# fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
+# 于是同一句话被追加两次、她也就回了两次。
+_chat_prompt = st.chat_input("给 司徒静秋 发消息…（发 /撤回 可撤回上一条）")
+if _chat_prompt:
+    handle_chat_input(_chat_prompt)
