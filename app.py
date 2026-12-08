@@ -2260,7 +2260,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v11")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v13")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2541,6 +2541,10 @@ with st.expander("🧠 点击展开：面板与设置"):
 
     current_time = get_bj_time().strftime("%m%d_%H%M")
     st.download_button(label="⬇️ 下载完整备份到本地", data=backup_data, file_name=f"yuan_backup_{current_time}.json", mime="application/json", width="stretch")
+
+    _last_err = st.session_state.get("last_chat_error")
+    if _last_err:
+        st.caption(f"⚠️ 最近一次聊天接口异常（记忆更新失败会记录在这里）：{_last_err}")
 
     st.write("---")
     st.write("**💾 自动存档（每 5 分钟自动存，最多留 12 份）**")
@@ -3057,7 +3061,9 @@ def handle_chat_input(prompt):
                         if len(text_only) >= 3 or "“" in c or "”" in c:
                             valid_chunks.append(c)
                     
-                    if not valid_chunks: valid_chunks = ["（微微低头）你刚才说什么？"]
+                    # 她只回了一个很短的“嗯。”或纯动作时，绝不能吞掉再拿“你刚才说什么”糊弄
+                    if not valid_chunks:
+                        valid_chunks = [c for c in chunks if c.strip()] or ["（轻轻应了一声）嗯……"]
 
                     # 📷 她主动发照片：回复里带【照片：…】标记就真的“拍”一张发过来
                     valid_chunks, _photo_desc = _split_photo_marker(valid_chunks)
@@ -3069,7 +3075,7 @@ def handle_chat_input(prompt):
                     if _photo_desc and _photo_ok and not _photo_b64:
                         valid_chunks.append("（低头看了看手机）唔……这张没拍好，等下再给你看。")
                     if not valid_chunks and not _photo_b64:
-                        valid_chunks = ["（微微低头）你刚才说什么？"]
+                        valid_chunks = ["（轻轻应了一声）嗯……"]
 
                     message_placeholder.empty()
                     
@@ -3100,6 +3106,9 @@ def handle_chat_input(prompt):
 
                     # 🌟 核心修复：只截取最近 10 条聊天记录给模型看，防止它把旧事当成新事
                     if st.session_state.user_msg_count % 4 == 0:
+                        # ⚠️ current_profile 原本只在 run_chat 里定义，handle_chat_input 里必须自己读一次，
+                        # 否则这里会 NameError → 被下面的 except 吞掉 → 记忆永远写不进去（之前的 bug）
+                        current_profile = load_profile()
                         recent_context = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-10:])
                         
                         learn_prompt = """
@@ -3138,6 +3147,8 @@ def handle_chat_input(prompt):
                 except Exception as e:
                     # 注意：用户这条消息已经追加进列表了，不能 pop 掉——否则接口一失败，
                     # 宝宝刚说的话就从记忆里消失了，撤回也会误删上一条。
+                    # 把异常记到面板里，避免“记忆悄悄不更新”这种问题再次无声无息
+                    st.session_state["last_chat_error"] = f"{get_bj_time().strftime('%m-%d %H:%M')} · {e}"
                     st.error(f"聊天接口报错: {e}")
                     fallback_msg = "（揉了揉眉心）方才走神了……"
                     message_placeholder.markdown(fallback_msg)
