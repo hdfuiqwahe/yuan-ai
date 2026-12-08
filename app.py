@@ -161,6 +161,7 @@ PHOTO_MAX_SIDE = 720                    # 存进聊天记录前压到这个边�
 PHOTO_JPEG_QUALITY = 80
 PHOTO_KEEP = 40                         # 本地最多留 40 张
 PHOTO_HISTORY_MAX = 12                  # 聊天记录里最多保留最近 12 张照片（更早的摘掉图，只留文字）
+PHOTO_REF_NAME = "her_photo_ref.jpg"    # 参考图在 GitHub 仓库里的文件名（用来固定长相）
 PHOTO_COOLDOWN_SEC = 45                 # 她自己主动发照片的最短间隔，防止连着拍
 PHOTO_COMMANDS = ("/发照片", "/自拍", "/拍张照", "发照片", "发张照片", "发个照片", "来张照片",
                   "自拍", "看看你", "你的照片", "拍张照", "发张图")
@@ -535,6 +536,8 @@ def apply_full_backup(data):
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
         if isinstance(_saved.get("photo_look"), str) and _saved["photo_look"].strip():
             _clean["photo_look"] = _saved["photo_look"].strip()
+        if isinstance(_saved.get("photo_ref_url"), str):
+            _clean["photo_ref_url"] = _saved["photo_ref_url"].strip()
         if _clean:
             save_settings(**_clean)
         st.session_state.voice_enabled = bool(_clean.get("voice_enabled", st.session_state.get("voice_enabled", True)))
@@ -543,6 +546,7 @@ def apply_full_backup(data):
         st.session_state.event_context_fit = bool(_clean.get("event_context_fit", st.session_state.get("event_context_fit", True)))
         st.session_state.photo_enabled = bool(_clean.get("photo_enabled", st.session_state.get("photo_enabled", True)))
         st.session_state.photo_look = str(_clean.get("photo_look") or st.session_state.get("photo_look") or PHOTO_LOOK)
+        st.session_state.photo_ref_url = str(_clean.get("photo_ref_url") or st.session_state.get("photo_ref_url") or "")
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -1621,6 +1625,7 @@ def _reload_session_from_disk():
     st.session_state.event_context_fit = bool(_saved.get("event_context_fit", True))
     st.session_state.photo_enabled = bool(_saved.get("photo_enabled", True))
     st.session_state.photo_look = str(_saved.get("photo_look", "") or PHOTO_LOOK)
+    st.session_state.photo_ref_url = str(_saved.get("photo_ref_url", "") or "")
     st.session_state.last_photo_ts = 0
     try:
         _rebuild_asked_questions(chat)
@@ -1733,25 +1738,89 @@ def _keep_photo_file(raw_bytes):
     except Exception:
         pass
 
+def _photo_ref_url():
+    try:
+        return str(st.session_state.get("photo_ref_url")
+                   or load_settings().get("photo_ref_url") or "").strip()
+    except Exception:
+        return ""
+
+def _photo_provider_available():
+    """有智谱文生图，或者有配置好的参考图（参考图生图不依赖智谱）。"""
+    return bool(client_vision) or bool(_photo_ref_url())
+
+def _pollinations_img2img(ref_url, prompt):
+    """拿参考图做图生图，尽量保住同一张脸；失败返回 None（交给文生图兜底）。"""
+    try:
+        u = ("https://image.pollinations.ai/prompt/" + requests.utils.quote(prompt, safe="")
+             + "?model=gptimage&width=864&height=1152&nologo=true"
+             + f"&seed={random.randint(1, 10 ** 9)}"
+             + "&image=" + requests.utils.quote(ref_url.split("?")[0], safe=""))
+        r = requests.get(u, timeout=120)
+        if r.status_code != 200:
+            return None
+        if "image" not in str(r.headers.get("Content-Type", "")).lower():
+            return None
+        if not r.content or len(r.content) < 2000:
+            return None
+        return r.content
+    except Exception:
+        return None
+
+def upload_photo_ref_to_github(img_bytes):
+    """把参考图存进 GitHub 仓库根目录（借它的 raw 链接给图生图用），返回公开链接。"""
+    if not (GITHUB_TOKEN and GITHUB_REPO):
+        return None
+    try:
+        api = f"https://api.github.com/repos/{GITHUB_REPO}"
+        h = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+        info = requests.get(api, headers=h, timeout=20).json()
+        branch = str(info.get("default_branch") or "main")
+        url = f"{api}/contents/{PHOTO_REF_NAME}"
+        res = requests.get(url, headers=h, timeout=20)
+        sha = res.json().get("sha") if res.status_code == 200 else None
+        payload = {"message": f"Update her reference photo: {get_bj_time().strftime('%Y-%m-%d %H:%M:%S')}",
+                   "content": base64.b64encode(img_bytes).decode()}
+        if sha:
+            payload["sha"] = sha
+        put = requests.put(url, headers=h, json=payload, timeout=60)
+        if put.status_code not in (200, 201):
+            return None
+        return f"https://raw.githubusercontent.com/{GITHUB_REPO}/{branch}/{PHOTO_REF_NAME}"
+    except Exception:
+        return None
+
 def generate_her_photo(hint=""):
-    """生成一张“她拍的照片”，返回压缩后的 base64 JPEG；任何一步失败都返回 None。"""
-    if not client_vision:
+    """生成一张“她拍的照片”，返回压缩后的 base64 JPEG；任何一步失败都返回 None。
+    优先用参考图做图生图（保住同一张脸，免费、偶尔限流），失败再退回智谱文生图。"""
+    if not _photo_provider_available():
         return None
     look = str(st.session_state.get("photo_look") or "").strip() or PHOTO_LOOK
     shot = random.choice(PHOTO_SHOTS)
     scene = _photo_scene_prompt(hint)
-    prompt = f"{look}。{PHOTO_STYLE_TEXT}。构图：{shot}。画面：{scene}。{PHOTO_NEG}"
+    raw = None
+    ref_url = _photo_ref_url()
+    if ref_url:
+        i2i_prompt = (f"保持参考图里同一个女孩的长相：相同的脸型、五官、发色、瞳色和妆容，不要换人。"
+                      f"{PHOTO_STYLE_TEXT}。构图：{shot}。画面：{scene}。{PHOTO_NEG}")
+        raw = _pollinations_img2img(ref_url, i2i_prompt)
+    if not raw:
+        if not client_vision:
+            return None
+        prompt = f"{look}。{PHOTO_STYLE_TEXT}。构图：{shot}。画面：{scene}。{PHOTO_NEG}"
+        try:
+            res = client_vision.images.generate(model="cogview-3-flash", prompt=prompt, size="864x1152")
+            item = (getattr(res, "data", None) or [None])[0]
+            b64 = getattr(item, "b64_json", None) if item is not None else None
+            if b64:
+                raw = base64.b64decode(b64)
+            else:
+                url = (getattr(item, "url", "") if item is not None else "") or ""
+                if url:
+                    raw = requests.get(url, timeout=40).content
+        except Exception:
+            raw = None
     try:
-        res = client_vision.images.generate(model="cogview-3-flash", prompt=prompt, size="864x1152")
-        item = (getattr(res, "data", None) or [None])[0]
-        raw = None
-        b64 = getattr(item, "b64_json", None) if item is not None else None
-        if b64:
-            raw = base64.b64decode(b64)
-        else:
-            url = (getattr(item, "url", "") if item is not None else "") or ""
-            if url:
-                raw = requests.get(url, timeout=40).content
         if not raw or len(raw) < 2000:
             return None
         img = Image.open(io.BytesIO(raw))
@@ -1947,6 +2016,8 @@ if "photo_enabled" not in st.session_state:
     st.session_state.photo_enabled = bool(_SAVED.get("photo_enabled", True))
 if "photo_look" not in st.session_state:
     st.session_state.photo_look = str(_SAVED.get("photo_look", "") or PHOTO_LOOK)
+if "photo_ref_url" not in st.session_state:
+    st.session_state.photo_ref_url = str(_SAVED.get("photo_ref_url", "") or "")
 if "last_photo_ts" not in st.session_state:
     st.session_state.last_photo_ts = 0
 if "event_check_pending" not in st.session_state:
@@ -1984,7 +2055,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v6")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v7")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2048,16 +2119,17 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
 
     st.write("### 📷 她会发照片")
-    photo_now = st.toggle("允许她发照片（智谱 CogView-3-Flash 免费生成）",
+    photo_now = st.toggle("允许她发照片（免费：智谱 CogView 文生图 / 参考图生图）",
                           value=st.session_state.photo_enabled)
     if photo_now != st.session_state.photo_enabled:
         st.session_state.photo_enabled = photo_now
         save_settings(photo_enabled=photo_now)
-    if not client_vision:
-        st.caption("⚠️ 未配置 ZHIPU_API_KEY → 拍不了照片（配好 key 后自动可用）")
+    if not _photo_provider_available():
+        st.caption("⚠️ 未配置 ZHIPU_API_KEY，也没有参考图 → 拍不了照片（配好任意一个就自动可用）")
     else:
-        st.caption("想看她的照片：直接说「发张照片 / 自拍 / 让我看看你」，或输入 `/发照片`。"
-                   "生成要 5~15 秒；她也会在合适的时候主动发。")
+        _ref_on = "参考图固定长相已开启" if _photo_ref_url() else "纯文字生成"
+        st.caption(f"想看她的照片：直接说「发张照片 / 自拍 / 让我看看你」，或输入 `/发照片`。"
+                   f"生成要 5~15 秒；当前模式：{_ref_on}。")
         if st.button("📸 让她现在拍一张（测试）", width="stretch"):
             if _photo_cooldown_ok(3):
                 with st.spinner("（举起手机，找角度……）"):
@@ -2066,7 +2138,7 @@ with st.expander("🧠 点击展开：面板与设置"):
                     st.image(base64.b64decode(_test_photo), width=260)
                     st.toast("📸 生成成功！", icon="📸")
                 else:
-                    st.error("生成失败：检查 ZHIPU_API_KEY 是否有效 / 网络是否通 / 免费额度是否用完")
+                    st.error("生成失败：检查 ZHIPU_API_KEY / 参考图链接是否可用 / 网络是否通 / 免费额度是否用完")
             else:
                 st.toast("刚拍过一张，先歇一会儿……", icon="📷")
 
@@ -2087,41 +2159,65 @@ with st.expander("🧠 点击展开：面板与设置"):
             save_settings(photo_look=PHOTO_LOOK)
             st.success("已恢复默认形象（紫色长发、白花黑蕾丝发饰、黑白蕾丝裙）")
 
-    _look_ref = st.file_uploader("或者：上传一张参考图，自动写成长相设定",
-                                 type=["jpg", "jpeg", "png"], key="photo_look_ref")
-    if _look_ref is not None:
-        if not client_vision:
-            st.caption("⚠️ 需要配置 ZHIPU_API_KEY 才能识图")
-        elif st.button("按这张参考图生成形象设定", width="stretch"):
-            with st.spinner("正在看这张图……"):
-                try:
-                    _ri = Image.open(_look_ref)
-                    _ri.thumbnail((800, 800))
-                    if _ri.mode in ("RGBA", "P"):
-                        _ri = _ri.convert("RGB")
-                    _rb = io.BytesIO()
-                    _ri.save(_rb, format="JPEG", quality=85)
-                    _rb64 = base64.b64encode(_rb.getvalue()).decode()
-                    _rr = client_vision.chat.completions.create(
-                        model="glm-4v-flash",
-                        messages=[{"role": "user", "content": [
-                            {"type": "text", "text": (
-                                "请客观描述图中女孩的长相与穿搭，写成一段可直接用作AI绘图提示词的中文描述："
-                                "发型发色与发型细节、脸型五官、妆容、发饰、服装款式与配色、整体风格。"
-                                "只输出这一段描述，60~90字，不要评价，不要出现“照片”“图片”字样。")},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_rb64}"}}
-                        ]}],
-                        temperature=0.3)
-                    _rdesc = (_rr.choices[0].message.content or "").strip()
-                    if _rdesc:
-                        st.session_state.photo_look = _rdesc
-                        save_settings(photo_look=_rdesc)
-                        st.success("形象设定已按参考图更新，下一张照片就生效")
-                        st.rerun()
+    _ref_up = st.file_uploader("她的参考图（固定长相用：上传那张「长这样」的图）",
+                               type=["jpg", "jpeg", "png"], key="photo_ref_upload")
+    if _ref_up is not None:
+        _ru1, _ru2 = st.columns(2)
+        with _ru1:
+            if st.button("存到 GitHub 固定长相", width="stretch"):
+                if not (GITHUB_TOKEN and GITHUB_REPO):
+                    st.error("需要配置 GITHUB_TOKEN / GITHUB_REPO 才能托管参考图")
+                else:
+                    with st.spinner("正在上传参考图到 GitHub……"):
+                        _rurl = upload_photo_ref_to_github(_ref_up.getvalue())
+                    if _rurl:
+                        st.session_state.photo_ref_url = _rurl
+                        save_settings(photo_ref_url=_rurl)
+                        st.success("参考图已启用：之后每张照片都会尽量保持这张脸")
                     else:
-                        st.warning("没认出什么，换张脸更清晰的图试试")
-                except Exception as _e:
-                    st.error(f"识别失败：{_e}")
+                        st.error("上传失败：检查 GITHUB_TOKEN 是否有该仓库的 contents 写权限")
+        with _ru2:
+            if client_vision and st.button("只生成文字设定", width="stretch"):
+                with st.spinner("正在看这张图……"):
+                    try:
+                        _ri = Image.open(_ref_up)
+                        _ri.thumbnail((800, 800))
+                        if _ri.mode in ("RGBA", "P"):
+                            _ri = _ri.convert("RGB")
+                        _rb = io.BytesIO()
+                        _ri.save(_rb, format="JPEG", quality=85)
+                        _rb64 = base64.b64encode(_rb.getvalue()).decode()
+                        _rr = client_vision.chat.completions.create(
+                            model="glm-4v-flash",
+                            messages=[{"role": "user", "content": [
+                                {"type": "text", "text": (
+                                    "请客观描述图中女孩的长相与穿搭，写成一段可直接用作AI绘图提示词的中文描述："
+                                    "发型发色与发型细节、脸型五官、妆容、发饰、服装款式与配色、整体风格。"
+                                    "只输出这一段描述，60~90字，不要评价，不要出现“照片”“图片”字样。")},
+                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_rb64}"}}
+                            ]}],
+                            temperature=0.3)
+                        _rdesc = (_rr.choices[0].message.content or "").strip()
+                        if _rdesc:
+                            st.session_state.photo_look = _rdesc
+                            save_settings(photo_look=_rdesc)
+                            st.success("形象设定已按参考图更新，下一张照片就生效")
+                            st.rerun()
+                        else:
+                            st.warning("没认出什么，换张脸更清晰的图试试")
+                    except Exception as _e:
+                        st.error(f"识别失败：{_e}")
+
+    if _photo_ref_url():
+        st.caption("✅ 参考图固定长相：已开启（图生图偶尔会被免费接口限流，失败会自动退回智谱文生图）")
+        if st.button("关闭参考图（回到纯文字生成）", width="stretch"):
+            st.session_state.photo_ref_url = ""
+            save_settings(photo_ref_url="")
+            st.success("已关闭参考图")
+    else:
+        st.caption("💡 想让她长得和参考图一样：上传图 → 点「存到 GitHub 固定长相」。"
+                   "（仓库要是 Public 的，参考图链接才能被图生图读到）"
+                   "免费图生图偶尔限流，失败会退回智谱文生图，长相一致性会差一些。")
 
     st.write("---")
 
@@ -2488,7 +2584,7 @@ def run_chat():
     sys_prompt += _asked_questions_hint()
 
     # 📷 她会发照片：允许她在合适的时机真的拍一张发过来（不要滥用）
-    if client_vision and st.session_state.get("photo_enabled", True):
+    if _photo_provider_available() and st.session_state.get("photo_enabled", True):
         sys_prompt += (
             "\n【发照片（可选能力，别滥用）】：你有一台手机，可以拍一张照片发给宝宝。"
             "只有这些情况才发：宝宝说想看你、让你发自拍、问你在干嘛；你做了好吃的/看到好看的风景想分享；"
@@ -2594,8 +2690,8 @@ def handle_chat_input(prompt):
             st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
             _photo_b64 = None
             with st.chat_message("assistant", avatar=current_avatar):
-                if not client_vision:
-                    st.toast("⚠️ 未配置 ZHIPU_API_KEY，暂时拍不了照片", icon="⚠️")
+                if not _photo_provider_available():
+                    st.toast("⚠️ 照片功能还没配置（需要 ZHIPU_API_KEY 或参考图）", icon="⚠️")
                     _cap = "（摸了摸口袋）唔……我这相机好像没开权限，拍不了……"
                 else:
                     with st.spinner("（举起手机，找角度……）"):
@@ -2699,7 +2795,7 @@ def handle_chat_input(prompt):
                     # 📷 她主动发照片：回复里带【照片：…】标记就真的“拍”一张发过来
                     valid_chunks, _photo_desc = _split_photo_marker(valid_chunks)
                     _photo_b64 = None
-                    _photo_ok = bool(st.session_state.get("photo_enabled", True)) and client_vision is not None
+                    _photo_ok = bool(st.session_state.get("photo_enabled", True)) and _photo_provider_available()
                     if _photo_desc and _photo_ok and _photo_cooldown_ok():
                         with st.spinner("（咔嚓——）"):
                             _photo_b64 = generate_her_photo(hint=_photo_desc)
