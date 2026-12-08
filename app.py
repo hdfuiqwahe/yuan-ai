@@ -1547,22 +1547,58 @@ if _STARTUP_ISSUES:
 
 st.markdown("""
 <style>
+    /* 告诉浏览器：这是浅色页面，别用"强制深色/自动暗色"改造它（手机上文字发白常见元凶） */
+    :root, html, body, .stApp { color-scheme: light only !important; }
     #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
-    .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stBottom"] {
-        background: linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%) !important;
-        background-attachment: fixed !important;
+    .stApp {
+        background: linear-gradient(160deg, #e0c3fc 0%, #c9b6f7 40%, #8ec5fc 100%) !important;
+        background-repeat: no-repeat !important;
+        background-size: 100% 100% !important;
+        background-attachment: scroll !important;
+        min-height: 100vh !important;
     }
+    [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stBottom"] {
+        background: transparent !important;
+    }
+    /* 气泡：去掉 backdrop-filter（手机 GPU 上的模糊层叠加，容易整条渲染发虚/变淡），改成不透明白底 */
     [data-testid="stChatMessage"] {
-        background-color: rgba(255, 255, 255, 0.65) !important;
-        backdrop-filter: blur(12px) !important;
-        border-radius: 15px !important;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.05) !important;
-        border: 1px solid rgba(255, 255, 255, 0.4) !important;
+        background-color: #ffffff !important;
+        border: 1px solid rgba(255, 255, 255, 0.95) !important;
+        border-radius: 16px !important;
+        box-shadow: 0 2px 8px rgba(110, 85, 170, 0.10) !important;
         margin-bottom: 10px !important;
+        opacity: 1 !important;
+        filter: none !important;
+        -webkit-filter: none !important;
+        mix-blend-mode: normal !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        color: #33333d !important;
+    }
+    /* 彻底清掉任何"半透明叠加"：聊天区所有元素强制不透明（手机/浏览器把祖先层叠成半透明时，文字会整体发灰） */
+    [data-testid="stAppViewContainer"] *,
+    [data-testid="stAppViewContainer"] *::before,
+    [data-testid="stAppViewContainer"] *::after {
+        opacity: 1 !important;
+        filter: none !important;
+        -webkit-filter: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        mix-blend-mode: normal !important;
+        forced-color-adjust: none !important;
+        -webkit-forced-color-adjust: none !important;
+    }
+    /* 锁定正文字色，防止被主题/浏览器改成浅色而"消失" */
+    [data-testid="stChatMessage"] p,
+    [data-testid="stChatMessage"] li,
+    [data-testid="stChatMessage"] span,
+    [data-testid="stChatMessage"] div[data-testid="stMarkdownContainer"] {
+        color: #33333d !important;
+        opacity: 1 !important;
     }
     [data-testid="stChatInput"] {
-        background-color: rgba(255, 255, 255, 0.98) !important; 
-        border: 2px solid #e0c3fc !important; 
+        background-color: #ffffff !important;
+        border: 2px solid #e0c3fc !important;
         border-radius: 20px !important;
     }
 </style>
@@ -1623,7 +1659,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v3")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
