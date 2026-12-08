@@ -155,6 +155,21 @@ SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的�
 ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
 SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
 
+# 🌟 她发照片：先让 DeepSeek 想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
+PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
+PHOTO_MAX_SIDE = 720                    # 存进聊天记录前压到这个边长，防止记忆文件爆掉
+PHOTO_JPEG_QUALITY = 80
+PHOTO_KEEP = 40                         # 本地最多留 40 张
+PHOTO_HISTORY_MAX = 12                  # 聊天记录里最多保留最近 12 张照片（更早的摘掉图，只留文字）
+PHOTO_COOLDOWN_SEC = 45                 # 她自己主动发照片的最短间隔，防止连着拍
+PHOTO_COMMANDS = ("/发照片", "/自拍", "/拍张照", "发照片", "发张照片", "发个照片", "来张照片",
+                  "自拍", "看看你", "你的照片", "拍张照", "发张图")
+PHOTO_KEYWORDS = ("发张照片", "发个照片", "发照片", "自拍", "看看你", "长什么样", "你的样子",
+                  "拍张照", "来张照片", "发张图")
+PHOTO_STYLE = ("真实生活照，20岁中国女孩，黑色长发，五官清秀，温婉知性，气质干净，素颜或淡妆，"
+               "穿居家的衣服，手机随手拍的质感，自然光，画面里只有她一个人，"
+               "不要文字，不要水印，不要logo，不要卡通，不要暴露")
+
 # 🌟 自动存档：定时把整套记忆拍一份本地快照，误操作 / 清空 / 崩溃都能回滚
 AUTOSAVE_DIR = "autosave"               # 存档目录（程序自己轮换，不用手动清）
 AUTOSAVE_KEEP = 12                      # 最多保留 12 份，最旧的自动删
@@ -298,6 +313,7 @@ def save_memory(messages, merge=True):
             clean_msg = {"role": msg["role"], "content": msg["content"]}
             if "time" in msg: clean_msg["time"] = msg["time"]
             if "event" in msg: clean_msg["event"] = msg["event"]
+            if msg.get("photo"): clean_msg["photo"] = msg["photo"]
             clean_messages.append(clean_msg)
 
     # 🧹 落盘前先去重：同一分钟、同一角色的同一句话只留一条（防重复回放 / 多标签重复落盘）
@@ -330,10 +346,17 @@ def save_memory(messages, merge=True):
                     break
             _fm = {"role": fm["role"], "content": fm["content"], "time": fm.get("time", "")}
             if "event" in fm: _fm["event"] = fm["event"]
+            if fm.get("photo"): _fm["photo"] = fm["photo"]
             merged.insert(pos, _fm)
 
         # 磁盘上的旧重复也一并清掉
         merged = _dedupe_exact(merged)
+
+    # 📷 照片只留最近 PHOTO_HISTORY_MAX 张，更早的从记录里摘掉图（台词保留），
+    # 避免 json 越滚越大、云备份越来越慢。
+    _photo_pos = [i for i, m in enumerate(merged) if m.get("photo")]
+    for _i in _photo_pos[:-PHOTO_HISTORY_MAX]:
+        merged[_i].pop("photo", None)
 
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(merged[-300:], f, ensure_ascii=False, indent=2)
@@ -420,6 +443,7 @@ def _slim_messages(messages):
         item = {"role": m["role"], "content": content}
         if m.get("time"): item["time"] = m["time"]
         if m.get("event"): item["event"] = m["event"]
+        if m.get("photo"): item["photo"] = m["photo"]
         out.append(item)
     return out
 
@@ -489,7 +513,7 @@ def apply_full_backup(data):
     _saved = data.get("settings")
     _clean = {}
     if isinstance(_saved, dict):
-        _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit")
+        _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled")
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
         if _clean:
             save_settings(**_clean)
@@ -497,6 +521,7 @@ def apply_full_backup(data):
         st.session_state.disable_auto = bool(_clean.get("disable_auto", st.session_state.get("disable_auto", False)))
         st.session_state.event_enabled = bool(_clean.get("event_enabled", st.session_state.get("event_enabled", True)))
         st.session_state.event_context_fit = bool(_clean.get("event_context_fit", st.session_state.get("event_context_fit", True)))
+        st.session_state.photo_enabled = bool(_clean.get("photo_enabled", st.session_state.get("photo_enabled", True)))
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -1573,6 +1598,8 @@ def _reload_session_from_disk():
     st.session_state.disable_auto = bool(_saved.get("disable_auto", False))
     st.session_state.event_enabled = bool(_saved.get("event_enabled", True))
     st.session_state.event_context_fit = bool(_saved.get("event_context_fit", True))
+    st.session_state.photo_enabled = bool(_saved.get("photo_enabled", True))
+    st.session_state.last_photo_ts = 0
     try:
         _rebuild_asked_questions(chat)
     except Exception:
@@ -1612,6 +1639,130 @@ def get_weather(city):
         desc_text = next((v for k, v in desc_cn.items() if k in desc), desc)
         return f"当前{city}的天气是{desc_text}，气温{temp}度。"
     except: return ""
+
+# ================= 4.2 她发照片：先想画面，再让智谱 CogView-3-Flash 画出来（免费） =================
+PHOTO_MARKER_RE = re.compile(r'[【\[]照片[：:]\s*([^】\]]{1,60})[】\]]')
+
+def _is_photo_request(text):
+    """宝宝是不是在要照片：支持 /发照片 这种命令，也支持“让我看看你/发自拍”这种日常说法。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t in PHOTO_COMMANDS:
+        return True
+    return any(k in t for k in PHOTO_KEYWORDS)
+
+def _photo_recent_context(n=12):
+    """把最近几句聊天压成小抄，给“想画面”的模型看。"""
+    try:
+        msgs = st.session_state.get("messages", [])
+    except Exception:
+        msgs = []
+    lines = []
+    for m in msgs[-n:]:
+        if m.get("role") not in ("user", "assistant"):
+            continue
+        txt = re.sub(r'\s+', ' ', str(m.get("content") or "")).strip()
+        txt = PHOTO_MARKER_RE.sub("", txt).strip()
+        if txt:
+            lines.append(("宝宝：" if m["role"] == "user" else "她：") + txt[:60])
+    return "\n".join(lines)
+
+def _photo_scene_prompt(hint=""):
+    """让 DeepSeek 根据“现在几点 + 刚才聊了什么”写一句照片画面描述。"""
+    now = get_bj_time()
+    slot_name, _ = get_time_slot(now.hour)
+    context = _photo_recent_context()
+    base = f"照片主题（必须体现）：{hint}。" if hint else "照片主题：她此刻随手拍给男朋友看的生活照。"
+    ask = ("你是他的女朋友，正在用手机给他拍一张生活照。\n"
+           f"{base}\n"
+           f"现在的时间：{now.strftime('%m月%d日 %H:%M')}（{slot_name}）。\n"
+           f"最近的聊天：\n{context or '（刚开始聊）'}\n\n"
+           "请写一句 40 字以内的中文画面描述，只写画面：她在哪、在做什么、镜头是自拍还是他拍、光线氛围。"
+           "不要引号，不要解释，不要出现“照片”两个字。")
+    try:
+        r = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "user", "content": ask}],
+            temperature=1.0, max_tokens=80)
+        scene = (r.choices[0].message.content or "").strip()
+    except Exception:
+        scene = ""
+    scene = scene.strip('“”"\'。 \n')
+    if not scene:
+        scene = "靠窗的房间里，暖黄灯光，她举着手机对着镜头浅浅地笑，自拍视角"
+    return scene
+
+def _keep_photo_file(raw_bytes):
+    """顺手在本地留一份原图（方便回看），太久远的自动删。"""
+    try:
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+        name = ("photo_" + get_bj_time().strftime("%Y%m%d_%H%M%S") + "_"
+                + uuid.uuid4().hex[:4] + ".jpg")
+        with open(os.path.join(PHOTO_DIR, name), "wb") as f:
+            f.write(raw_bytes)
+        files = [os.path.join(PHOTO_DIR, x) for x in os.listdir(PHOTO_DIR) if x.lower().endswith(".jpg")]
+        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for old in files[PHOTO_KEEP:]:
+            try:
+                os.remove(old)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+def generate_her_photo(hint=""):
+    """生成一张“她拍的照片”，返回压缩后的 base64 JPEG；任何一步失败都返回 None。"""
+    if not client_vision:
+        return None
+    scene = _photo_scene_prompt(hint)
+    prompt = PHOTO_STYLE + "；画面：" + scene
+    try:
+        res = client_vision.images.generate(model="cogview-3-flash", prompt=prompt, size="1024x1024")
+        item = (getattr(res, "data", None) or [None])[0]
+        raw = None
+        b64 = getattr(item, "b64_json", None) if item is not None else None
+        if b64:
+            raw = base64.b64decode(b64)
+        else:
+            url = (getattr(item, "url", "") if item is not None else "") or ""
+            if url:
+                raw = requests.get(url, timeout=40).content
+        if not raw or len(raw) < 2000:
+            return None
+        img = Image.open(io.BytesIO(raw))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=PHOTO_JPEG_QUALITY, optimize=True)
+        data = buf.getvalue()
+        if len(data) < 800:
+            return None
+        _keep_photo_file(data)
+        return base64.b64encode(data).decode("ascii")
+    except Exception:
+        return None
+
+def _photo_cooldown_ok(seconds=None):
+    try:
+        last = float(st.session_state.get("last_photo_ts", 0) or 0)
+    except Exception:
+        last = 0
+    return (time.time() - last) >= (PHOTO_COOLDOWN_SEC if seconds is None else seconds)
+
+def _split_photo_marker(chunks):
+    """从她的回复里摘出【照片：画面】标记：返回 (去掉标记后的句子列表, 画面描述或 None)。"""
+    desc = None
+    clean = []
+    for c in chunks or []:
+        m = PHOTO_MARKER_RE.search(c or "")
+        if m and desc is None:
+            desc = m.group(1).strip()
+        c2 = PHOTO_MARKER_RE.sub("", c or "").strip()
+        if c2:
+            clean.append(c2)
+    return clean, desc
 
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
@@ -1672,7 +1823,7 @@ def startup_issues():
     if nest_asyncio is None:
         issues.append("缺少依赖 **nest-asyncio** → 语音合成可能报错。修复：requirements.txt 里加一行 `nest-asyncio`。")
     if client_vision is None:
-        issues.append("未配置 **ZHIPU_API_KEY** → “发照片给她看”已停用，其余功能正常。")
+        issues.append("未配置 **ZHIPU_API_KEY** → “发照片给她看 / 她发照片给你”已停用，其余功能正常。")
     if bool(GITHUB_TOKEN) != bool(GITHUB_REPO):
         issues.append("**GITHUB_TOKEN** 与 **GITHUB_REPO** 要成对配置，现在只设了一个 → 云备份不可用。")
     try:
@@ -1768,6 +1919,10 @@ if "event_enabled" not in st.session_state:
     st.session_state.event_enabled = bool(_SAVED.get("event_enabled", True))
 if "event_context_fit" not in st.session_state:
     st.session_state.event_context_fit = bool(_SAVED.get("event_context_fit", True))
+if "photo_enabled" not in st.session_state:
+    st.session_state.photo_enabled = bool(_SAVED.get("photo_enabled", True))
+if "last_photo_ts" not in st.session_state:
+    st.session_state.last_photo_ts = 0
 if "event_check_pending" not in st.session_state:
     st.session_state.event_check_pending = False
 if "last_event" not in st.session_state:
@@ -1803,7 +1958,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v4")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v5")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -1863,6 +2018,31 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.caption("最近剧情：" + "　｜　".join(f"{h['time'][5:]} {h['title']}" for h in _ev_hist))
     else:
         st.caption("还没有触发过剧情…… 多陪她说说话吧。")
+
+    st.write("---")
+
+    st.write("### 📷 她会发照片")
+    photo_now = st.toggle("允许她发照片（智谱 CogView-3-Flash 免费生成）",
+                          value=st.session_state.photo_enabled)
+    if photo_now != st.session_state.photo_enabled:
+        st.session_state.photo_enabled = photo_now
+        save_settings(photo_enabled=photo_now)
+    if not client_vision:
+        st.caption("⚠️ 未配置 ZHIPU_API_KEY → 拍不了照片（配好 key 后自动可用）")
+    else:
+        st.caption("想看她的照片：直接说「发张照片 / 自拍 / 让我看看你」，或输入 `/发照片`。"
+                   "生成要 5~15 秒；她也会在合适的时候主动发。")
+        if st.button("📸 让她现在拍一张（测试）", width="stretch"):
+            if _photo_cooldown_ok(3):
+                with st.spinner("（举起手机，找角度……）"):
+                    _test_photo = generate_her_photo()
+                if _test_photo:
+                    st.image(base64.b64decode(_test_photo), width=260)
+                    st.toast("📸 生成成功！", icon="📸")
+                else:
+                    st.error("生成失败：检查 ZHIPU_API_KEY 是否有效 / 网络是否通 / 免费额度是否用完")
+            else:
+                st.toast("刚拍过一张，先歇一会儿……", icon="📷")
 
     st.write("---")
 
@@ -2106,6 +2286,17 @@ with st.expander("🧠 点击展开：面板与设置"):
         save_memory([]); st.session_state.affection = 50; save_affection(50)
         st.session_state.event_check_pending = False
         st.session_state.last_event = None
+        st.session_state.last_photo_ts = 0
+        # 她拍过的照片也一起清掉（聊天记录已经清了，别在硬盘上留一堆）
+        try:
+            if os.path.isdir(PHOTO_DIR):
+                for _pf in os.listdir(PHOTO_DIR):
+                    try:
+                        os.remove(os.path.join(PHOTO_DIR, _pf))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         for _reset_path in (DIARY_FILE, DIARY_META_FILE):
             if os.path.exists(_reset_path):
                 os.remove(_reset_path)
@@ -2152,6 +2343,12 @@ def run_chat():
                 _last_event_shown = msg.get("event")
                 
                 st.markdown(msg["content"])
+                # 📷 她发来的照片
+                if msg.get("photo"):
+                    try:
+                        st.image(base64.b64decode(msg["photo"]), width=300)
+                    except Exception:
+                        st.caption("（这张照片找不到了……）")
                 if msg["role"] == "user":
                     _gi = len(st.session_state.messages) - len(display_msgs) + idx
                     if can_recall(_gi):
@@ -2210,6 +2407,16 @@ def run_chat():
     # 🌟 当前场景 / 今天已聊定的事 / 今天问过的问题：三重记忆，专治“转头就忘、反复确认”
     sys_prompt += _scene_hint()
     sys_prompt += _asked_questions_hint()
+
+    # 📷 她会发照片：允许她在合适的时机真的拍一张发过来（不要滥用）
+    if client_vision and st.session_state.get("photo_enabled", True):
+        sys_prompt += (
+            "\n【发照片（可选能力，别滥用）】：你有一台手机，可以拍一张照片发给宝宝。"
+            "只有这些情况才发：宝宝说想看你、让你发自拍、问你在干嘛；你做了好吃的/看到好看的风景想分享；"
+            "或者气氛正好，你想给他一个小惊喜。平时聊天不要发。"
+            "要发的时候，在回复的最后单独占一行写：【照片：画面描述，40字内，写清楚你在哪、在做什么、自拍还是他拍、光线氛围】。"
+            "一次最多发一张；这个标记是系统指令，不要念出来，也不要解释。"
+        )
     
     user_city = load_city()
     weather_info = ""  
@@ -2252,7 +2459,7 @@ def run_chat():
                     except Exception:
                         pass
                 
-                chunks = [c.strip() for c in re.split(r'[|｜\n]', proactive_msg) if c.strip()]
+                chunks = [c.strip() for c in re.split(r'[|｜\n]', PHOTO_MARKER_RE.sub("", proactive_msg or "")) if c.strip()]
                 now_str = get_bj_time().strftime("%m-%d %H:%M")
                 for chunk in chunks:
                     audio_b64, dur = generate_audio_base64(chunk, load_voice())
@@ -2298,6 +2505,35 @@ def handle_chat_input(prompt):
             aff = st.session_state.affection - 10
             st.session_state.affection = save_affection(aff)
             st.toast("💢 司徒静秋吃醋了！好感度 -10", icon="😡")
+
+        # 📷 宝宝要照片：直接“拍”一张发过来（/发照片 命令和“让我看看你”这种日常说法都能触发）
+        if _is_photo_request(prompt) and st.session_state.get("photo_enabled", True):
+            now_str = get_bj_time().strftime("%m-%d %H:%M")
+            with st.chat_message("user", avatar=current_user_avatar):
+                st.caption(f"🕒 {now_str}")
+                st.markdown(prompt)
+            st.session_state.messages.append({"role": "user", "content": prompt, "time": now_str})
+            _photo_b64 = None
+            with st.chat_message("assistant", avatar=current_avatar):
+                if not client_vision:
+                    st.toast("⚠️ 未配置 ZHIPU_API_KEY，暂时拍不了照片", icon="⚠️")
+                    _cap = "（摸了摸口袋）唔……我这相机好像没开权限，拍不了……"
+                else:
+                    with st.spinner("（举起手机，找角度……）"):
+                        _photo_b64 = generate_her_photo()
+                    if _photo_b64:
+                        st.image(base64.b64decode(_photo_b64), width=300)
+                        _cap = "（举起手机拍了张照片，发给你看）"
+                    else:
+                        _cap = "（对着镜头弄了半天）唔……这张拍糊了，等下再补给你。"
+                st.markdown(_cap)
+            _pm = {"role": "assistant", "content": _cap, "time": now_str}
+            if _photo_b64:
+                _pm["photo"] = _photo_b64
+                st.session_state.last_photo_ts = time.time()
+            st.session_state.messages.append(_pm)
+            save_memory(st.session_state.messages)
+            st.rerun()
 
         response_text = None
         
@@ -2380,7 +2616,19 @@ def handle_chat_input(prompt):
                             valid_chunks.append(c)
                     
                     if not valid_chunks: valid_chunks = ["（微微低头）你刚才说什么？"]
-                    
+
+                    # 📷 她主动发照片：回复里带【照片：…】标记就真的“拍”一张发过来
+                    valid_chunks, _photo_desc = _split_photo_marker(valid_chunks)
+                    _photo_b64 = None
+                    _photo_ok = bool(st.session_state.get("photo_enabled", True)) and client_vision is not None
+                    if _photo_desc and _photo_ok and _photo_cooldown_ok():
+                        with st.spinner("（咔嚓——）"):
+                            _photo_b64 = generate_her_photo(hint=_photo_desc)
+                    if _photo_desc and _photo_ok and not _photo_b64:
+                        valid_chunks.append("（低头看了看手机）唔……这张没拍好，等下再给你看。")
+                    if not valid_chunks and not _photo_b64:
+                        valid_chunks = ["（微微低头）你刚才说什么？"]
+
                     message_placeholder.empty()
                     
                     for chunk in valid_chunks:
@@ -2388,6 +2636,12 @@ def handle_chat_input(prompt):
                         new_msg = {"role": "assistant", "content": chunk, "time": now_str}
                         if audio_base64: new_msg["audio"] = audio_base64
                         st.session_state.messages.append(new_msg)
+
+                    if _photo_b64:
+                        st.session_state.last_photo_ts = time.time()
+                        st.session_state.messages.append({"role": "assistant",
+                                                          "content": "（把刚拍的照片递给你看）",
+                                                          "time": now_str, "photo": _photo_b64})
 
                     # 🌟 落盘时会把其他标签页新写的内容并进来，这里同步回当前页面
                     _merged = save_memory(st.session_state.messages)
@@ -2450,6 +2704,6 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
-_chat_prompt = st.chat_input("给 司徒静秋 发消息…（发 /撤回 可撤回上一条）")
+_chat_prompt = st.chat_input("给 司徒静秋 发消息…（/撤回 撤回上一条 · /发照片 让她拍张照）")
 if _chat_prompt:
     handle_chat_input(_chat_prompt)
