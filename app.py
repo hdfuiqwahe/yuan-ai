@@ -166,9 +166,27 @@ PHOTO_COMMANDS = ("/发照片", "/自拍", "/拍张照", "发照片", "发张照
                   "自拍", "看看你", "你的照片", "拍张照", "发张图")
 PHOTO_KEYWORDS = ("发张照片", "发个照片", "发照片", "自拍", "看看你", "长什么样", "你的样子",
                   "拍张照", "来张照片", "发张图")
-PHOTO_STYLE = ("真实生活照，20岁中国女孩，黑色长发，五官清秀，温婉知性，气质干净，素颜或淡妆，"
-               "穿居家的衣服，手机随手拍的质感，自然光，画面里只有她一个人，"
-               "不要文字，不要水印，不要logo，不要卡通，不要暴露")
+# 📷 她的固定长相（默认按你给的参考图写；面板里可以随时改）
+PHOTO_LOOK = ("同一个女孩：20岁左右的中国女孩，淡紫色长卷发、齐刘海，皮肤白皙通透，"
+              "浅灰紫色美瞳、眼睛大而明亮，眼妆精致、唇色淡粉，五官精致像cosplay写真里的少女；"
+              "头戴白色百合花与黑蕾丝发饰，穿黑白配色、带蕾丝花边的洛丽塔风连衣裙，"
+              "深色背景、氛围偏暗调")
+# 📷 出片风格：精致写真感，而不是“随手拍的糊照”
+PHOTO_STYLE_TEXT = ("高清人像写真质感：柔和打光、浅景深，发丝、蕾丝和花朵细节清晰，"
+                    "皮肤通透有光泽，画面干净精致，像精修的cosplay写真")
+# 📷 机位随机：让每张照片的构图都不一样
+PHOTO_SHOTS = (
+    "举着手机前置自拍，脸占画面一半，背景是有点暗的房间",
+    "对着镜子拍半身，手机挡住一小半脸，能看到背后的深色窗帘",
+    "坐在桌边，把手机立在面前微微仰拍，露出锁骨和花饰",
+    "垂下眼低头看镜头，头发落在肩上，画面偏暗调",
+    "靠在窗边，侧脸对着光，花朵和蕾丝边缘被光打过",
+    "微微歪头看向镜头，手里捏着一缕头发，浅笑",
+)
+# 📷 反向约束（免费模型没有 negative_prompt，只能写进提示词里）
+PHOTO_NEG = ("不要文字，不要水印，不要logo，不要多人，不要暴露，不要五官变形，"
+             "不要多余的手指或畸形的手，不要塑料磨皮到没有皮肤质感，"
+             "不要插画，不要CG，不要3D渲染感，不要卡通")
 
 # 🌟 自动存档：定时把整套记忆拍一份本地快照，误操作 / 清空 / 崩溃都能回滚
 AUTOSAVE_DIR = "autosave"               # 存档目录（程序自己轮换，不用手动清）
@@ -515,6 +533,8 @@ def apply_full_backup(data):
     if isinstance(_saved, dict):
         _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled")
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
+        if isinstance(_saved.get("photo_look"), str) and _saved["photo_look"].strip():
+            _clean["photo_look"] = _saved["photo_look"].strip()
         if _clean:
             save_settings(**_clean)
         st.session_state.voice_enabled = bool(_clean.get("voice_enabled", st.session_state.get("voice_enabled", True)))
@@ -522,6 +542,7 @@ def apply_full_backup(data):
         st.session_state.event_enabled = bool(_clean.get("event_enabled", st.session_state.get("event_enabled", True)))
         st.session_state.event_context_fit = bool(_clean.get("event_context_fit", st.session_state.get("event_context_fit", True)))
         st.session_state.photo_enabled = bool(_clean.get("photo_enabled", st.session_state.get("photo_enabled", True)))
+        st.session_state.photo_look = str(_clean.get("photo_look") or st.session_state.get("photo_look") or PHOTO_LOOK)
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -1599,6 +1620,7 @@ def _reload_session_from_disk():
     st.session_state.event_enabled = bool(_saved.get("event_enabled", True))
     st.session_state.event_context_fit = bool(_saved.get("event_context_fit", True))
     st.session_state.photo_enabled = bool(_saved.get("photo_enabled", True))
+    st.session_state.photo_look = str(_saved.get("photo_look", "") or PHOTO_LOOK)
     st.session_state.last_photo_ts = 0
     try:
         _rebuild_asked_questions(chat)
@@ -1678,8 +1700,8 @@ def _photo_scene_prompt(hint=""):
            f"{base}\n"
            f"现在的时间：{now.strftime('%m月%d日 %H:%M')}（{slot_name}）。\n"
            f"最近的聊天：\n{context or '（刚开始聊）'}\n\n"
-           "请写一句 40 字以内的中文画面描述，只写画面：她在哪、在做什么、镜头是自拍还是他拍、光线氛围。"
-           "不要引号，不要解释，不要出现“照片”两个字。")
+           "请写一句 40 字以内的中文画面描述，只写画面：她在哪、在做什么、光线和氛围。"
+           "不要引号，不要解释，不要出现“照片”两个字，不用写机位。")
     try:
         r = client.chat.completions.create(
             model="deepseek-chat",
@@ -1715,10 +1737,12 @@ def generate_her_photo(hint=""):
     """生成一张“她拍的照片”，返回压缩后的 base64 JPEG；任何一步失败都返回 None。"""
     if not client_vision:
         return None
+    look = str(st.session_state.get("photo_look") or "").strip() or PHOTO_LOOK
+    shot = random.choice(PHOTO_SHOTS)
     scene = _photo_scene_prompt(hint)
-    prompt = PHOTO_STYLE + "；画面：" + scene
+    prompt = f"{look}。{PHOTO_STYLE_TEXT}。构图：{shot}。画面：{scene}。{PHOTO_NEG}"
     try:
-        res = client_vision.images.generate(model="cogview-3-flash", prompt=prompt, size="1024x1024")
+        res = client_vision.images.generate(model="cogview-3-flash", prompt=prompt, size="864x1152")
         item = (getattr(res, "data", None) or [None])[0]
         raw = None
         b64 = getattr(item, "b64_json", None) if item is not None else None
@@ -1921,6 +1945,8 @@ if "event_context_fit" not in st.session_state:
     st.session_state.event_context_fit = bool(_SAVED.get("event_context_fit", True))
 if "photo_enabled" not in st.session_state:
     st.session_state.photo_enabled = bool(_SAVED.get("photo_enabled", True))
+if "photo_look" not in st.session_state:
+    st.session_state.photo_look = str(_SAVED.get("photo_look", "") or PHOTO_LOOK)
 if "last_photo_ts" not in st.session_state:
     st.session_state.last_photo_ts = 0
 if "event_check_pending" not in st.session_state:
@@ -1958,7 +1984,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v5")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v6")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2043,6 +2069,59 @@ with st.expander("🧠 点击展开：面板与设置"):
                     st.error("生成失败：检查 ZHIPU_API_KEY 是否有效 / 网络是否通 / 免费额度是否用完")
             else:
                 st.toast("刚拍过一张，先歇一会儿……", icon="📷")
+
+    _look_now = str(st.session_state.get("photo_look") or PHOTO_LOOK)
+    _look_new = st.text_area("她的照片形象设定（长相 / 发型 / 穿搭 / 风格）",
+                             value=_look_now, height=110,
+                             help="她之后每张照片都按这段描述来，越具体越稳定。改完点“保存形象设定”。")
+    _lc1, _lc2 = st.columns(2)
+    with _lc1:
+        if st.button("保存形象设定", width="stretch"):
+            _look_save = _look_new.strip() or PHOTO_LOOK
+            st.session_state.photo_look = _look_save
+            save_settings(photo_look=_look_save)
+            st.success("形象已保存，下一张照片就按这个来")
+    with _lc2:
+        if st.button("恢复默认形象", width="stretch"):
+            st.session_state.photo_look = PHOTO_LOOK
+            save_settings(photo_look=PHOTO_LOOK)
+            st.success("已恢复默认形象（紫色长发、白花黑蕾丝发饰、黑白蕾丝裙）")
+
+    _look_ref = st.file_uploader("或者：上传一张参考图，自动写成长相设定",
+                                 type=["jpg", "jpeg", "png"], key="photo_look_ref")
+    if _look_ref is not None:
+        if not client_vision:
+            st.caption("⚠️ 需要配置 ZHIPU_API_KEY 才能识图")
+        elif st.button("按这张参考图生成形象设定", width="stretch"):
+            with st.spinner("正在看这张图……"):
+                try:
+                    _ri = Image.open(_look_ref)
+                    _ri.thumbnail((800, 800))
+                    if _ri.mode in ("RGBA", "P"):
+                        _ri = _ri.convert("RGB")
+                    _rb = io.BytesIO()
+                    _ri.save(_rb, format="JPEG", quality=85)
+                    _rb64 = base64.b64encode(_rb.getvalue()).decode()
+                    _rr = client_vision.chat.completions.create(
+                        model="glm-4v-flash",
+                        messages=[{"role": "user", "content": [
+                            {"type": "text", "text": (
+                                "请客观描述图中女孩的长相与穿搭，写成一段可直接用作AI绘图提示词的中文描述："
+                                "发型发色与发型细节、脸型五官、妆容、发饰、服装款式与配色、整体风格。"
+                                "只输出这一段描述，60~90字，不要评价，不要出现“照片”“图片”字样。")},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_rb64}"}}
+                        ]}],
+                        temperature=0.3)
+                    _rdesc = (_rr.choices[0].message.content or "").strip()
+                    if _rdesc:
+                        st.session_state.photo_look = _rdesc
+                        save_settings(photo_look=_rdesc)
+                        st.success("形象设定已按参考图更新，下一张照片就生效")
+                        st.rerun()
+                    else:
+                        st.warning("没认出什么，换张脸更清晰的图试试")
+                except Exception as _e:
+                    st.error(f"识别失败：{_e}")
 
     st.write("---")
 
