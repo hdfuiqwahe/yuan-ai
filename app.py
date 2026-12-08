@@ -538,7 +538,7 @@ def apply_full_backup(data):
     _clean = {}
     if isinstance(_saved, dict):
         _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled",
-                    "photo_ref_direct", "photo_ref_off")
+                    "photo_ref_direct", "photo_ref_off", "intimate_enabled")
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
         if isinstance(_saved.get("photo_look"), str) and _saved["photo_look"].strip():
             _clean["photo_look"] = _saved["photo_look"].strip()
@@ -555,6 +555,7 @@ def apply_full_backup(data):
         st.session_state.photo_ref_url = str(_clean.get("photo_ref_url") or st.session_state.get("photo_ref_url") or "")
         st.session_state.photo_ref_direct = bool(_clean.get("photo_ref_direct", st.session_state.get("photo_ref_direct", False)))
         st.session_state.photo_ref_off = bool(_clean.get("photo_ref_off", st.session_state.get("photo_ref_off", False)))
+        st.session_state.intimate_enabled = bool(_clean.get("intimate_enabled", st.session_state.get("intimate_enabled", True)))
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -1925,6 +1926,81 @@ def _split_photo_marker(chunks):
             clean.append(c2)
     return clean, desc
 
+# ================= 4.3 亲密小动作：她偶尔会突然亲一下、挠你腰、蹭过来 =================
+# 不是每次都有：按好感度分档的随机概率 + 冷却时间，避免刷屏
+INTIMATE_COOLDOWN_SEC = 480        # 两次之间至少隔 8 分钟
+INTIMATE_CHANCE = {0: 0.0, 1: 0.15, 2: 0.30, 3: 0.45}
+INTIMATE_ACTIONS = {
+    0: [
+        "（别过脸去，耳根有点红）",
+        "（把你的手轻轻挪开一点）",
+    ],
+    1: [
+        "（伸手替你理了理衣领，动作很轻）",
+        "（假装看别处，指尖却悄悄勾住你的袖口）",
+        "（把手里的东西往你怀里一塞，别开眼）",
+    ],
+    2: [
+        "（凑近，飞快地在你脸颊上亲了一下）",
+        "（手指戳了戳你的腰侧，看你躲不躲）",
+        "（把头轻轻靠在你肩上，蹭了蹭）",
+        "（伸手捏了捏你的脸，又赶紧收回手）",
+        "（从背后抱住你，下巴搁在你肩上）",
+    ],
+    3: [
+        "（忽然凑过来，在你嘴角亲了一下）",
+        "（伸手挠你的腰，看你笑着躲）",
+        "（拉着你的手，指尖在你掌心轻轻画圈）",
+        "（踮起脚，亲了亲你的下巴）",
+        "（笑着躲进你怀里，又探出头看你）",
+        "（抱住你的腰，把脸埋进去不抬头）",
+        "（轻轻咬了咬你的耳朵，很快退开）",
+    ],
+}
+
+def _intimate_action_for(tier, last_text, reply_text, roll, now_ts, last_ts,
+                         pick=0, enabled=True):
+    """纯决策函数：返回她这一下要用的小动作，或 None。不依赖 streamlit，方便单独测试。"""
+    if not enabled:
+        return None
+    try:
+        if now_ts - float(last_ts or 0) < INTIMATE_COOLDOWN_SEC:
+            return None
+    except Exception:
+        return None
+    try:
+        chance = INTIMATE_CHANCE.get(int(tier), 0.0)
+    except Exception:
+        return None
+    if chance <= 0 or roll >= chance:
+        return None
+    # 这句话里已经有身体动作了，就不叠加，免得同一句里两三个动作
+    if re.search(r"[（(][^）)]*(亲|抱|挠|蹭|戳|捏|靠|吻)[^）)]*[）)]", reply_text or ""):
+        return None
+    pool = [a for a in INTIMATE_ACTIONS.get(int(tier), []) if a != last_text]
+    if not pool:
+        return None
+    return pool[int(pick) % len(pool)]
+
+def _maybe_intimate_action(reply_text):
+    """按好感度、冷却时间随机决定是否追加一个小动作（返回动作文本或 None）。"""
+    if not st.session_state.get("intimate_enabled", True):
+        return None
+    try:
+        tier = affection_tier(st.session_state.get("affection", load_affection()))
+        return _intimate_action_for(
+            tier,
+            str(st.session_state.get("last_intimate_text", "") or ""),
+            reply_text or "",
+            random.random(),
+            time.time(),
+            st.session_state.get("last_intimate_ts", 0) or 0,
+            pick=random.randint(0, 10000),
+            enabled=True,
+        )
+    except Exception:
+        return None
+
 # ================= 5. 语音生成函数 =================
 def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
     if edge_tts is None:
@@ -2092,6 +2168,12 @@ if "photo_ref_off" not in st.session_state:
     st.session_state.photo_ref_off = bool(_SAVED.get("photo_ref_off", False))
 if "last_photo_ts" not in st.session_state:
     st.session_state.last_photo_ts = 0
+if "intimate_enabled" not in st.session_state:
+    st.session_state.intimate_enabled = bool(_SAVED.get("intimate_enabled", True))
+if "last_intimate_ts" not in st.session_state:
+    st.session_state.last_intimate_ts = 0
+if "last_intimate_text" not in st.session_state:
+    st.session_state.last_intimate_text = ""
 if "event_check_pending" not in st.session_state:
     st.session_state.event_check_pending = False
 if "last_event" not in st.session_state:
@@ -2127,7 +2209,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v8")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v10")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2313,6 +2395,17 @@ with st.expander("🧠 点击展开：面板与设置"):
                    "（Add file → Upload files），刷新后会自动识别并开启；"
                    "也可以在下面上传后点「存到 GitHub 固定长相」。"
                    "（仓库要是 Public 的，参考图链接才能被图生图读到）")
+
+    st.write("---")
+
+    st.write("**💋 亲密小动作**")
+    _int_now = st.toggle("让她偶尔主动亲亲／挠挠（随机发生，不刷屏）",
+                         value=st.session_state.intimate_enabled)
+    if _int_now != st.session_state.intimate_enabled:
+        st.session_state.intimate_enabled = _int_now
+        save_settings(intimate_enabled=_int_now)
+    st.caption("热恋期约 45% 的回复后会来一下（亲脸、挠腰、靠肩），最少隔 8 分钟；"
+               "好感度低时她只会害羞地别过脸。她本来也会在台词里自然带小动作。")
 
     st.write("---")
 
@@ -2696,7 +2789,26 @@ def run_chat():
     weather_info = ""  
     if user_city: weather_info = get_weather(user_city)
     if weather_info: sys_prompt += f"\n【天气感知】：{weather_info}。最多提1次，禁止复读！"
-            
+
+    # 🎭 剧情节奏：关系进度由宝宝掌控，她不许自己推进“见家长/同居/结婚”这类大剧情
+    sys_prompt += (
+        "\n【剧情节奏（重要）】："
+        "① 关系进度由宝宝掌控——见家长、同居、结婚、怀孕、买房这类重大现实剧情，只有宝宝先提了才可以顺着聊，"
+        "你自己绝对不许主动提起、更不许替他挑日子/做决定；"
+        "② 他提到这些时，你的第一反应是害羞、推一下、问他“你想清楚了吗”，不要立刻答应、不要马上安排；"
+        "③ 一次只接他这句话里的话题，不要自己另开一条新剧情线，也不要给剧情做大跨度的时间跳跃；"
+        "④ 日常就聊眼前的小事（吃的、天气、他累不累），别把每段感情对话都往“未来规划”上带。"
+        "\n【失败回退】：如果系统刚才出过错（比如只回了“方才走神了”），就当自己刚才走神，别编造刚才聊过什么。"
+    )
+
+    # 💋 主动撒娇：她不用每次都等宝宝开口，偶尔会自己凑过来
+    sys_prompt += (
+        "\n【主动撒娇（别滥用）】：你对宝宝的亲近不用每次都等他开口——偶尔可以主动做个小动作，"
+        "比如凑过去亲一下他的脸、伸手挠他腰侧、拉他袖子、把头靠在他肩上、捏他的脸。"
+        "用括号里的短动作写在台词前面或中间，一次最多一个动作；不要每句都做，也不要反复用同一个动作。"
+        "他明显在忙、在难过、或者气氛不适合的时候不要闹。"
+    )
+
     st.session_state.messages[0]["content"] = sys_prompt
 
     quota = load_quota()
@@ -2916,6 +3028,13 @@ def handle_chat_input(prompt):
                         st.session_state.messages.append({"role": "assistant",
                                                           "content": "（把刚拍的照片递给你看）",
                                                           "time": now_str, "photo": _photo_b64})
+
+                    # 💋 随机亲密小动作：她偶尔会自己凑过来亲一下／挠一下，不用等宝宝开口
+                    _intimate = _maybe_intimate_action(" ".join(valid_chunks))
+                    if _intimate:
+                        st.session_state.messages.append({"role": "assistant", "content": _intimate, "time": now_str})
+                        st.session_state.last_intimate_ts = time.time()
+                        st.session_state.last_intimate_text = _intimate
 
                     # 🌟 落盘时会把其他标签页新写的内容并进来，这里同步回当前页面
                     _merged = save_memory(st.session_state.messages)
