@@ -14,6 +14,7 @@ import requests
 from PIL import Image 
 import io           
 import random 
+from functools import lru_cache 
 
 try:
     import edge_tts
@@ -393,16 +394,159 @@ def recall_message(idx):
     save_memory(msgs, merge=False)
     return True
 
+# ================= 3.2 完整备份：人设 + 聊天 + 全部设置 / 声音 / 城市 / 头像 =================
+BACKUP_VERSION = 3
+
+def _read_text_file(path):
+    """读一个纯文本/JSON 配置文件；不存在或读失败就当空。"""
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+def _slim_messages(messages):
+    """备份/恢复时只留必要字段：audio（base64 语音，体积巨大）直接剔掉，
+    语音随时都能重新生成，不值得塞进备份里。"""
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        content = str(m.get("content") or "")
+        if not content:
+            continue
+        item = {"role": m["role"], "content": content}
+        if m.get("time"): item["time"] = m["time"]
+        if m.get("event"): item["event"] = m["event"]
+        out.append(item)
+    return out
+
+@lru_cache(maxsize=4)
+def _compact_avatar_data(data_url, max_side=512, quality=82, threshold=700_000):
+    """备份前把过大的头像压小（只影响备份文件，不动本地原图）。
+    本来就是小图 / emoji 的话原样返回，避免无谓地重编码。"""
+    text = data_url or ""
+    if not text.startswith("data:image") or len(text) <= threshold:
+        return text
+    try:
+        raw = base64.b64decode(text.split(",", 1)[1])
+        img = Image.open(io.BytesIO(raw))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        compact = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+        return compact if len(compact) < len(text) else text
+    except Exception:
+        return text
+
+def build_full_backup(messages=None):
+    """打包一份完整备份：人设、聊天、好感度、剧情进度、所有开关设置、
+    声音、城市、两个头像、日记。云端备份和本地下载共用它，保证两边内容一致。"""
+    chat = _slim_messages(messages[1:]) if (messages and len(messages) > 1) else _slim_messages(load_memory())
+    try:
+        affection = int(st.session_state.get("affection", load_affection()))
+    except Exception:
+        affection = load_affection()
+    return {
+        "version": BACKUP_VERSION,
+        "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
+        "profile": load_profile(),
+        "chat": chat,
+        "affection": affection,
+        "settings": load_settings(),
+        "event_state": load_event_state(),
+        "voice": _read_text_file(VOICE_FILE),
+        "city": _read_text_file(CITY_FILE),
+        "ai_avatar": _compact_avatar_data(_read_text_file(AVATAR_FILE)),
+        "user_avatar": _compact_avatar_data(_read_text_file(USER_AVATAR_FILE)),
+        "diary": _read_text_file(DIARY_FILE),
+    }
+
+def apply_full_backup(data):
+    """把一份完整备份写回所有文件，返回 (ok, 提示语)。
+    兼容旧备份：缺哪个字段就跳过哪个，只恢复备份里确实有的东西。"""
+    if not isinstance(data, dict):
+        return False, "文件内容不是合法的备份"
+    profile = str(data.get("profile") or "").strip()
+    if not profile:
+        return False, "备份里没有人设内容，可能不是这个应用的备份文件"
+    chat = _slim_messages(data.get("chat")) if isinstance(data.get("chat"), list) else []
+
+    with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+        f.write(profile)
+    st.session_state.messages = [{"role": "system", "content": profile}] + chat
+
+    if "affection" in data:
+        try:
+            st.session_state.affection = save_affection(int(data["affection"]))
+        except Exception:
+            pass
+
+    _saved = data.get("settings")
+    _clean = {}
+    if isinstance(_saved, dict):
+        _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit")
+        _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
+        if _clean:
+            save_settings(**_clean)
+        st.session_state.voice_enabled = bool(_clean.get("voice_enabled", st.session_state.get("voice_enabled", True)))
+        st.session_state.disable_auto = bool(_clean.get("disable_auto", st.session_state.get("disable_auto", False)))
+        st.session_state.event_enabled = bool(_clean.get("event_enabled", st.session_state.get("event_enabled", True)))
+        st.session_state.event_context_fit = bool(_clean.get("event_context_fit", st.session_state.get("event_context_fit", True)))
+
+    if isinstance(data.get("event_state"), dict):
+        save_event_state(data["event_state"])
+
+    if "voice" in data and str(data.get("voice") or "").strip():
+        save_voice(str(data["voice"]).strip())
+    if "city" in data:
+        save_city(str(data.get("city") or "").strip())
+
+    for _key, _path in (("ai_avatar", AVATAR_FILE), ("user_avatar", USER_AVATAR_FILE)):
+        _avatar = data.get(_key)
+        if isinstance(_avatar, str) and _avatar.strip() and len(_avatar) < 8_000_000:
+            with open(_path, "w", encoding="utf-8") as f:
+                f.write(_avatar.strip())
+
+    if isinstance(data.get("diary"), str) and data["diary"].strip():
+        with open(DIARY_FILE, "w", encoding="utf-8") as f:
+            f.write(data["diary"])
+        try:
+            if os.path.exists(DIARY_META_FILE):
+                os.remove(DIARY_META_FILE)
+        except OSError:
+            pass
+
+    # 场景和“今天问过的问题”跟着聊天记录一起重建，旧的不留，免得跟新备份打架
+    for _stale_path in (SCENE_FILE, ASKED_Q_FILE):
+        try:
+            if os.path.exists(_stale_path):
+                os.remove(_stale_path)
+        except OSError:
+            pass
+
+    st.session_state.last_event = None
+    st.session_state.event_check_pending = False
+    save_memory(st.session_state.messages, merge=False)
+
+    restored = ["人设", "聊天记录"]
+    if "affection" in data: restored.append("好感度")
+    if _clean: restored.append("设置")
+    if data.get("event_state"): restored.append("剧情进度")
+    if str(data.get("voice") or "").strip(): restored.append("声音")
+    if str(data.get("city") or "").strip(): restored.append("城市")
+    if data.get("ai_avatar") or data.get("user_avatar"): restored.append("头像")
+    if isinstance(data.get("diary"), str) and data["diary"].strip(): restored.append("日记")
+    return True, "已恢复：" + "、".join(restored)
+
 def auto_cloud_backup(messages, silent=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
-        backup_data = json.dumps({
-            "profile": load_profile(), 
-            "chat": messages,
-            "affection": st.session_state.get("affection", 50),
-            "settings": load_settings(),
-            "event_state": load_event_state()
-        }, ensure_ascii=False)
+        backup_data = json.dumps(build_full_backup(messages), ensure_ascii=False)
         
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
         headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
@@ -418,7 +562,7 @@ def auto_cloud_backup(messages, silent=False):
         
         put_res = requests.put(url, headers=headers, json=data)
         if put_res.status_code in [200, 201]:
-            if not silent: st.success("☁️ 记忆已成功备份到 GitHub！")
+            if not silent: st.success("☁️ 已备份到 GitHub（记忆 + 设置 + 头像 + 城市）")
             return True
         else:
             if not silent: st.error(f"❌ 备份失败：{put_res.status_code}")
@@ -1659,7 +1803,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v3")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v4")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -1794,19 +1938,14 @@ with st.expander("🧠 点击展开：面板与设置"):
     last_chat_time = st.session_state.messages[-1].get("time", "未知") if len(st.session_state.messages) > 1 else "暂无"
     last_chat_text = st.session_state.messages[-1]["content"] if len(st.session_state.messages) > 1 else "暂无"
     
-    backup_data = json.dumps({
-        "profile": load_profile(), 
-        "chat": st.session_state.messages[1:],
-        "affection": st.session_state.affection,
-        "settings": load_settings(),
-        "event_state": load_event_state(),
-        "export_time": get_bj_time().strftime("%Y-%m-%d %H:%M:%S"),
-        "last_chat_time": last_chat_time,
-        "last_chat_text": last_chat_text
-    }, ensure_ascii=False, indent=2)
-    
+    _backup_payload = build_full_backup(st.session_state.messages)
+    _backup_payload["last_chat_time"] = last_chat_time
+    _backup_payload["last_chat_text"] = last_chat_text
+    backup_data = json.dumps(_backup_payload, ensure_ascii=False, indent=2)
+    st.caption(f"备份包含：人设、聊天、好感度、剧情进度、全部设置、声音、城市、两个头像、日记（约 {len(backup_data) / 1024:.0f} KB）")
+
     current_time = get_bj_time().strftime("%m%d_%H%M")
-    st.download_button(label="⬇️ 下载记忆到本地", data=backup_data, file_name=f"yuan_memory_{current_time}.json", mime="application/json", width="stretch")
+    st.download_button(label="⬇️ 下载完整备份到本地", data=backup_data, file_name=f"yuan_backup_{current_time}.json", mime="application/json", width="stretch")
 
     st.write("---")
     st.write("**💾 自动存档（每 5 分钟自动存，最多留 12 份）**")
@@ -1930,33 +2069,21 @@ with st.expander("🧠 点击展开：面板与设置"):
     
     st.write("---")
     
-    uploaded_file = st.file_uploader("上传 json 备份文件恢复记忆", type=["json"], key="memory_restore_upload")
+    uploaded_file = st.file_uploader("上传 json 备份文件，恢复记忆与全部设置", type=["json"], key="memory_restore_upload")
     if uploaded_file is not None:
         try:
-            data = json.load(uploaded_file)
-            with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(data["profile"])
-            st.session_state.messages = [{"role": "system", "content": data["profile"]}] + data["chat"]
-            
-            if "affection" in data:
-                st.session_state.affection = save_affection(data["affection"])
-
-            if isinstance(data.get("settings"), dict):
-                save_settings(**data["settings"])
-                st.session_state.voice_enabled = bool(data["settings"].get("voice_enabled", st.session_state.voice_enabled))
-                st.session_state.disable_auto = bool(data["settings"].get("disable_auto", st.session_state.disable_auto))
-                st.session_state.event_enabled = bool(data["settings"].get("event_enabled", st.session_state.event_enabled))
-                st.session_state.event_context_fit = bool(data["settings"].get("event_context_fit", st.session_state.event_context_fit))
-
-            if isinstance(data.get("event_state"), dict):
-                save_event_state(data["event_state"])
-
-            # 恢复备份后旧的场景/问题清单已经没意义了，删掉让它们按新记录重建
-            for _stale_path in (SCENE_FILE, ASKED_Q_FILE):
-                if os.path.exists(_stale_path):
-                    os.remove(_stale_path)
-
-            save_memory(st.session_state.messages, merge=False); st.success("记忆与好感度恢复成功！"); time.sleep(1); st.rerun()
-        except Exception: st.error("文件格式错误")
+            _restore_data = json.load(uploaded_file)
+        except Exception:
+            _restore_data = None
+            st.error("文件格式错误：不是有效的 JSON 备份")
+        if _restore_data is not None:
+            _ok, _restore_msg = apply_full_backup(_restore_data)
+            if _ok:
+                st.success(_restore_msg + "！")
+                time.sleep(1)
+                st.rerun()
+            else:
+                st.error(_restore_msg)
 
     st.write("---")
     _archived = archived_count()
