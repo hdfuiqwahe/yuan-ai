@@ -2321,7 +2321,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v16")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v17")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2911,7 +2911,11 @@ def run_chat():
         "3. 宝宝刚说“睡吧/晚安”时，你只写睡前的小动作：掖被角、关灯、把脸往枕头里埋、拽住他衣角；"
         "不要突然起身往别处走，也不要编出还要洗澡、还没睡这样的理由。\n"
         "4. 括号里一次只写一个动作，动作必须和这句台词是同一件事；说不出因果的动作，干脆不写。\n"
-        "5. 如果宝宝追问“？”或者质疑你的动作，就老实把原因解释清楚，不要装作没发生、也不要马上换一个场景糊弄过去。"
+        "5. 【禁止瞬移】你们有固定的位置：你上一句在哪儿，这一句就还在那儿；要换地方必须先写一个过渡动作"
+        "（推门出来、走回床边、掀开被子躺下），绝不能上一句还在浴室，下一句就“笑着躲进你怀里”。\n"
+        "6. 同一个场景元素（门缝、浴室、镜子、走廊……）不要反复当舞台，用一次就该收掉；"
+        "宝宝没接这个话题，就换个自然的小动作，别再拿它加戏。\n"
+        "7. 如果宝宝追问“？”或者质疑你的动作，就老实把原因解释清楚，不要装作没发生、也不要马上换一个场景糊弄过去。"
     )
 
     # 🌟 当前场景 / 今天已聊定的事 / 今天问过的问题：三重记忆，专治“转头就忘、反复确认”
@@ -3136,6 +3140,14 @@ def handle_chat_input(prompt):
                     context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-100:])
                     if is_jealous:
                         context_messages.append({"role": "system", "content": "【极度警告】：宝宝刚刚夸了别的女人！你现在极度吃醋，必须阴阳怪气地怼他，让他马上哄你！"})
+                    # 🤔 宝宝只回了一个“？”/很短的反问（比如“浴室？”）→ 先解释清楚动作和位置，再把这一幕收尾
+                    _pq = prompt.strip()
+                    if len(_pq) <= 8 and ("?" in _pq or "？" in _pq):
+                        context_messages.append({"role": "system", "content": (
+                            "【宝宝在质疑你刚才的动作/位置，他没看懂】：先用一句话如实解释你刚才为什么在那儿、在做什么，"
+                            "不要编新剧情、不要装作没发生；解释完就把这一幕自然收尾、回到宝宝身边，"
+                            "并且必须写一个过渡动作（推门出来、走回床边、躺下），不许直接瞬移到他怀里。"
+                        )})
 
                     # 🌟 生成回复；若发现复读/重问，会自动带纠正指令重生成一次
                     full_response = _reply_with_guard(context_messages, message_placeholder)
