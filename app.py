@@ -154,6 +154,8 @@ ASKED_Q_FILE = "asked_questions.json"   # 今天她已经问过的问题（自�
 SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的事，让她的回复和剧情顺着往下演
 ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
 SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
+MEMORY_CLOUD_COUNTER_FILE = "memory_cloud_counter.txt"  # 记忆更新计数：每满 N 次自动云备份一次
+MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自动整包备份到云端
 
 # 🌟 她发照片：先让 DeepSeek 想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
@@ -629,6 +631,37 @@ def auto_cloud_backup(messages, silent=False):
     except Exception as e:
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
+
+# ☁️ 记忆自动云备份：每更新 MEMORY_CLOUD_EVERY 条长期记忆，就整包备份一次
+def load_memory_cloud_count():
+    try:
+        with open(MEMORY_CLOUD_COUNTER_FILE, "r", encoding="utf-8") as f:
+            return max(0, int((f.read() or "0").strip()))
+    except Exception:
+        return 0
+
+def save_memory_cloud_count(count):
+    try:
+        with open(MEMORY_CLOUD_COUNTER_FILE, "w", encoding="utf-8") as f:
+            f.write(str(max(0, int(count))))
+    except Exception:
+        pass
+
+def note_memory_updated(messages=None):
+    """长期记忆每次发生变化后调用：累计满 MEMORY_CLOUD_EVERY 次就自动云备份一次。
+    备份失败时保留计数，等下次记忆更新再重试；没配 GitHub 就静默跳过。"""
+    if not (GITHUB_TOKEN and GITHUB_REPO):
+        return False
+    count = load_memory_cloud_count() + 1
+    if count < MEMORY_CLOUD_EVERY:
+        save_memory_cloud_count(count)
+        return False
+    if auto_cloud_backup(messages if messages else st.session_state.messages, silent=True):
+        save_memory_cloud_count(0)
+        st.toast("☁️ 记忆已自动备份到云端", icon="☁️")
+        return True
+    save_memory_cloud_count(MEMORY_CLOUD_EVERY)
+    return False
 
 # 🌟 名字净化：彻底清除历史遗留的两个假名字，并把“苑”统一成“司徒静秋”
 def sanitize_memory(text):
@@ -2260,7 +2293,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v13")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v14")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2528,7 +2561,8 @@ with st.expander("🧠 点击展开：面板与设置"):
     
     st.write("**📦 核心：记忆安全**")
     if st.button("☁️ 一键备份到云端 (GitHub)", width="stretch", type="secondary"):
-        auto_cloud_backup(st.session_state.messages)
+        if auto_cloud_backup(st.session_state.messages):
+            save_memory_cloud_count(0)  # 手动备份成功 → 重新计数
         
     last_chat_time = st.session_state.messages[-1].get("time", "未知") if len(st.session_state.messages) > 1 else "暂无"
     last_chat_text = st.session_state.messages[-1]["content"] if len(st.session_state.messages) > 1 else "暂无"
@@ -2574,11 +2608,17 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     _mem_entries = parse_memory_entries(load_profile())
     st.caption(f"🧠 长期记忆：{len(_mem_entries)}/{MEMORY_MAX_ENTRIES} 条（满了会自动把早期记忆合并压缩，不删细节）")
+    if GITHUB_TOKEN and GITHUB_REPO:
+        _cloud_n = load_memory_cloud_count()
+        st.caption(f"☁️ 记忆云备份：已累计 {_cloud_n}/{MEMORY_CLOUD_EVERY} 条更新，每满 {MEMORY_CLOUD_EVERY} 条自动备份一次")
+    else:
+        st.caption("☁️ 记忆云备份：未配置 GITHUB_TOKEN / GITHUB_REPO，暂不能自动备份")
     if st.button("🧠 立即压缩早期记忆（合并重复，保留最近）", width="stretch"):
         _new_profile, _changed = compress_memory_if_needed(load_profile(), force=True)
         if _changed:
             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(_new_profile)
             st.session_state.messages[0]["content"] = _new_profile
+            note_memory_updated(st.session_state.messages)
             st.success(f"记忆已压缩：{len(_mem_entries)} 条 → {len(parse_memory_entries(_new_profile))} 条")
             time.sleep(0.8)
             st.rerun()
@@ -3141,6 +3181,7 @@ def handle_chat_input(prompt):
                         # 如果 memory 发生了变化，才保存并刷新
                         if updated_profile != current_profile:
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+                            note_memory_updated(st.session_state.messages)  # 满 2 条记忆更新 → 自动云备份
                             st.toast("💾 记忆更新成功！", icon="📖")
                             st.rerun() 
                                 
