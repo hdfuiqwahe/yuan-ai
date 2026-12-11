@@ -155,6 +155,7 @@ SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的�
 ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
 SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
 MEMORY_CLOUD_COUNTER_FILE = "memory_cloud_counter.txt"  # 记忆更新计数：每满 N 次自动云备份一次
+MEMORY_CLOUD_STATUS_FILE = "memory_cloud_status.txt"    # 上次自动云备份的时间与结果（时间|ok / 时间|fail）
 MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自动整包备份到云端
 
 # 🌟 她发照片：先让 DeepSeek 想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
@@ -647,9 +648,29 @@ def save_memory_cloud_count(count):
     except Exception:
         pass
 
+def load_memory_cloud_status():
+    """上次自动云备份的结果，返回 (时间文本, 是否成功)；没有记录时返回 ("", None)。"""
+    try:
+        with open(MEMORY_CLOUD_STATUS_FILE, "r", encoding="utf-8") as f:
+            raw = (f.read() or "").strip()
+        if not raw:
+            return "", None
+        ts, ok = raw.split("|", 1)
+        return ts.strip(), (ok.strip() == "ok")
+    except Exception:
+        return "", None
+
+def save_memory_cloud_status(ok):
+    try:
+        with open(MEMORY_CLOUD_STATUS_FILE, "w", encoding="utf-8") as f:
+            f.write(f"{get_bj_time().strftime('%Y-%m-%d %H:%M')}|{'ok' if ok else 'fail'}")
+    except Exception:
+        pass
+
 def note_memory_updated(messages=None):
     """长期记忆每次发生变化后调用：累计满 MEMORY_CLOUD_EVERY 次就自动云备份一次。
-    备份失败时保留计数，等下次记忆更新再重试；没配 GitHub 就静默跳过。"""
+    备份失败时保留计数，等下次记忆更新再重试；没配 GitHub 就静默跳过。
+    备份成功会给用户一个明确提示（下次页面刷新时弹出 toast），并把时间和结果记进状态文件。"""
     if not (GITHUB_TOKEN and GITHUB_REPO):
         return False
     count = load_memory_cloud_count() + 1
@@ -658,9 +679,16 @@ def note_memory_updated(messages=None):
         return False
     if auto_cloud_backup(messages if messages else st.session_state.messages, silent=True):
         save_memory_cloud_count(0)
-        st.toast("☁️ 记忆已自动备份到云端", icon="☁️")
+        save_memory_cloud_status(True)
+        try:
+            st.session_state["cloud_backup_toast"] = (
+                f"☁️ 记忆已自动备份到云端（{get_bj_time().strftime('%H:%M')}），云端现在是刚更新过的版本"
+            )
+        except Exception:
+            pass
         return True
     save_memory_cloud_count(MEMORY_CLOUD_EVERY)
+    save_memory_cloud_status(False)
     return False
 
 # 🌟 名字净化：彻底清除历史遗留的两个假名字，并把“苑”统一成“司徒静秋”
@@ -2293,7 +2321,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v14")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v16")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2610,7 +2638,13 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.caption(f"🧠 长期记忆：{len(_mem_entries)}/{MEMORY_MAX_ENTRIES} 条（满了会自动把早期记忆合并压缩，不删细节）")
     if GITHUB_TOKEN and GITHUB_REPO:
         _cloud_n = load_memory_cloud_count()
-        st.caption(f"☁️ 记忆云备份：已累计 {_cloud_n}/{MEMORY_CLOUD_EVERY} 条更新，每满 {MEMORY_CLOUD_EVERY} 条自动备份一次")
+        _cloud_ts, _cloud_ok = load_memory_cloud_status()
+        if _cloud_ts and _cloud_ok is not None:
+            _cloud_state = "成功" if _cloud_ok else "失败，下条记忆更新时会自动重试"
+            st.caption(f"☁️ 记忆云备份：已累计 {_cloud_n}/{MEMORY_CLOUD_EVERY} 条更新，每满 {MEMORY_CLOUD_EVERY} 条自动备份一次"
+                       f" ｜ 上次自动备份：{_cloud_ts}（{_cloud_state}）")
+        else:
+            st.caption(f"☁️ 记忆云备份：已累计 {_cloud_n}/{MEMORY_CLOUD_EVERY} 条更新，每满 {MEMORY_CLOUD_EVERY} 条自动备份一次 ｜ 还没自动备份过")
     else:
         st.caption("☁️ 记忆云备份：未配置 GITHUB_TOKEN / GITHUB_REPO，暂不能自动备份")
     if st.button("🧠 立即压缩早期记忆（合并重复，保留最近）", width="stretch"):
@@ -2772,6 +2806,10 @@ with st.expander("🧠 点击展开：面板与设置"):
 
 # ================= 8. 聊天与智能感知核心 =================
 def run_chat():
+    # ☁️ 上一次自动云备份成功 → 在这次刷新时弹出明确提示（st.rerun 会清掉当场弹出的 toast，所以延迟到这里）
+    _cloud_toast = st.session_state.pop("cloud_backup_toast", None)
+    if _cloud_toast:
+        st.toast(_cloud_toast, icon="☁️")
     current_avatar = load_avatar()
     current_user_avatar = load_user_avatar()
 
@@ -2861,6 +2899,19 @@ def run_chat():
         "3. 同一个场景里不要重复问同一件事：已经说好做番茄炒蛋，就不要再问晚饭想吃什么，"
         "而是接着把这件事往下演（洗菜、打蛋、嫌他站这儿碍事）。\n"
         "4. 不要在对话中间突然重新开场，也不要自问自答；每一句台词都必须和上一句有直接关系。"
+    )
+
+    # 🎬 动作与场景连贯：防止她突然“转身进浴室”“从门缝探出头”这种脱离现场的加戏
+    sys_prompt += (
+        "\n【动作与场景连贯（必须遵守）】：\n"
+        "1. 你只能做当前场景里说得通的动作：以最后几条消息里你们实际在哪儿、在做什么为准；"
+        "【当前场景】只是参考，如果和最近对话对不上，一律以最近对话为准。\n"
+        "2. 宝宝没提到的地点（浴室、厨房、客厅、阳台、门外、楼下……），你绝不能自己走过去；"
+        "更不许一句台词里写完“转身进某处 + 门留条缝 + 从门缝探出头”这种连续换景的加戏。\n"
+        "3. 宝宝刚说“睡吧/晚安”时，你只写睡前的小动作：掖被角、关灯、把脸往枕头里埋、拽住他衣角；"
+        "不要突然起身往别处走，也不要编出还要洗澡、还没睡这样的理由。\n"
+        "4. 括号里一次只写一个动作，动作必须和这句台词是同一件事；说不出因果的动作，干脆不写。\n"
+        "5. 如果宝宝追问“？”或者质疑你的动作，就老实把原因解释清楚，不要装作没发生、也不要马上换一个场景糊弄过去。"
     )
 
     # 🌟 当前场景 / 今天已聊定的事 / 今天问过的问题：三重记忆，专治“转头就忘、反复确认”
