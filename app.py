@@ -160,6 +160,9 @@ SCENE_TTL_MINUTES = 120                 # 场景记忆超过 2 小时没更新�
 MEMORY_CLOUD_COUNTER_FILE = "memory_cloud_counter.txt"  # 记忆更新计数：每满 N 次自动云备份一次
 MEMORY_CLOUD_STATUS_FILE = "memory_cloud_status.txt"    # 上次自动云备份的时间与结果（时间|ok / 时间|fail）
 MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自动整包备份到云端
+MEMORY_AUDIT_FILE = "memory_audit.json"  # 最近一次「记忆校准」的报告：删了什么、补了什么
+MEMORY_AUDIT_MAX_ADD = 3                 # 每次校准最多补 3 条新记忆，防止一次灌太多
+MEMORY_AUDIT_MAX_CHARS = 7000            # 喂给模型的聊天摘要最多这么多字（取最近的）
 
 # 🌟 她发照片：先让 DeepSeek 想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
@@ -209,6 +212,7 @@ AUTOSAVE_FILES = [
     MEMORY_FILE, PROFILE_FILE, VOICE_FILE, AVATAR_FILE, USER_AVATAR_FILE,
     CITY_FILE, AFFECTION_FILE, QUOTA_FILE, DIARY_FILE, DIARY_META_FILE,
     SETTINGS_FILE, EVENT_STATE_FILE, SCENE_FILE, ASKED_Q_FILE, MEMORY_ARCHIVE_FILE,
+    MEMORY_AUDIT_FILE,
 ]
 
 EVENT_TIER_NAMES = {0: "疏离期", 1: "平淡期", 2: "稳定期", 3: "热恋期"}
@@ -434,8 +438,119 @@ def can_recall(idx):
         return False
     return idx in recallable_user_positions()
 
+_RECALL_STOP_GRAMS = {"宝宝", "今天", "我们", "什么", "一个", "这个", "那个", "是不",
+                      "不是", "自己", "现在", "已经", "可以", "真的", "好像", "知道",
+                      "怎么", "这样", "那样", "一点", "有点"}
+
+def _match_grams(text):
+    t = _plain_text(text)
+    return {t[i:i + 2] for i in range(len(t) - 1) if t[i:i + 2] not in _RECALL_STOP_GRAMS} if len(t) >= 2 else set()
+
+def _touches_deleted(text, deleted_texts):
+    """这段记忆 / 场景 / 问题，是不是和刚撤回的那几句话有关。
+    宁可多忘一点，也别让说错的话一直留在她记忆里。"""
+    t = _plain_text(text)
+    if len(t) < 3:
+        return False
+    grams = _match_grams(text)
+    for raw in deleted_texts:
+        d = _plain_text(raw)
+        if len(d) < 3:
+            continue
+        if len(t) >= 4 and len(d) >= 4 and (t in d or d in t):
+            return True
+        shorter = d if len(d) <= len(t) else t
+        longer = t if shorter is d else d
+        for i in range(0, max(1, len(shorter) - 5)):
+            if shorter[i:i + 6] in longer:
+                return True
+        d_grams = _match_grams(raw)
+        if not grams or not d_grams:
+            continue
+        inter = len(grams & d_grams)
+        if inter >= 3 and inter / min(len(grams), len(d_grams)) >= 0.5:
+            return True
+    return False
+
+
+def _forget_related_memory(removed_msgs, remaining_msgs=None):
+    """撤回消息后，把她从这段话里学到的长期记忆 / 场景 / 问过的问题一起抹掉，
+    免得说错的话、不想留的话被记进记忆里越积越多。返回清理报告。"""
+    texts = []
+    for m in removed_msgs or []:
+        c = str(m.get("content") or "").strip()
+        if c and c not in texts:
+            texts.append(c)
+    report = {"entries": [], "asked": [], "scene": False}
+    if not texts:
+        return report
+
+    # 1) 长期记忆条目
+    try:
+        profile = load_profile()
+        entries = parse_memory_entries(profile)
+        report["entries"] = [e for e in entries if _touches_deleted(e, texts)]
+        if report["entries"]:
+            core = profile.split("【长期记忆】", 1)[0].strip()
+            kept = [e for e in entries if e not in report["entries"]]
+            new_profile = build_profile(core, kept)
+            with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+                f.write(new_profile)
+            if st.session_state.get("messages"):
+                st.session_state.messages[0]["content"] = new_profile
+    except Exception:
+        pass
+
+    # 2) 今天的场景记忆：如果这个“场”就是靠刚撤回的话撑起来的，也一起作废
+    try:
+        scene_data = load_scene_state()
+        if scene_data:
+            scene = str(scene_data.get("scene") or "")
+            done = [str(x) for x in (scene_data.get("done") or []) if str(x).strip()]
+            hit_scene = bool(scene) and _touches_deleted(scene, texts)
+            kept_done = [x for x in done if not _touches_deleted(x, texts)]
+            if hit_scene or len(kept_done) != len(done):
+                report["scene"] = True
+                if hit_scene and not kept_done:
+                    try:
+                        os.remove(SCENE_FILE)
+                    except OSError:
+                        pass
+                else:
+                    save_scene_state("" if hit_scene else scene, kept_done)
+    except Exception:
+        pass
+
+    # 3) “今天问过的问题”清单
+    try:
+        qs = load_asked_questions()
+        report["asked"] = [q for q in qs if _touches_deleted(q, texts)]
+        if report["asked"]:
+            kept_q = [q for q in qs if q not in report["asked"]]
+            with open(ASKED_Q_FILE, "w", encoding="utf-8") as f:
+                json.dump({"date": get_bj_time().strftime("%Y-%m-%d"), "questions": kept_q},
+                          f, ensure_ascii=False)
+    except Exception:
+        pass
+    return report
+
+
+def _forget_summary_text(report=None):
+    """把撤回时的清理报告变成一句人话。"""
+    rep = report if report is not None else (st.session_state.get("last_forget_report") or {})
+    parts = []
+    if rep.get("entries"):
+        parts.append(f"{len(rep['entries'])} 条长期记忆")
+    if rep.get("asked"):
+        parts.append(f"{len(rep['asked'])} 个问过的问题")
+    if rep.get("scene"):
+        parts.append("场景记忆")
+    return ("，顺手忘掉了：" + "、".join(parts)) if parts else ""
+
+
 def recall_message(idx):
     """撤回一条我发的消息：连同它后面那一轮她的回复一起删掉，两个人都当没发生过。
+    同时抹掉她从这段对话里学到的长期记忆 / 场景 / 问过的问题，防止错话越积越多。
     注意必须 merge=False 落盘，否则 save_memory 的多标签页合并会把删掉的这条从磁盘“复活”回来。"""
     msgs = st.session_state.messages
     if not can_recall(idx):
@@ -443,8 +558,16 @@ def recall_message(idx):
     end = idx + 1
     while end < len(msgs) and msgs[end].get("role") != "user":
         end += 1
+    removed = list(msgs[idx:end])
     del msgs[idx:end]
     save_memory(msgs, merge=False)
+    st.session_state["last_forget_report"] = _forget_related_memory(removed, msgs)
+    # ☁️ 撤回也算一次“记忆变化”：云端备份立刻跟上，别让云端还留着那条
+    try:
+        if GITHUB_TOKEN and GITHUB_REPO:
+            auto_cloud_backup(msgs, silent=True)
+    except Exception:
+        pass
     return True
 
 # ================= 3.2 完整备份：人设 + 聊天 + 全部设置 / 声音 / 城市 / 头像 =================
@@ -544,7 +667,7 @@ def apply_full_backup(data):
     _clean = {}
     if isinstance(_saved, dict):
         _allowed = ("voice_enabled", "disable_auto", "event_enabled", "event_context_fit", "photo_enabled",
-                    "photo_ref_direct", "photo_ref_off", "intimate_enabled")
+                    "photo_ref_direct", "photo_ref_off", "intimate_enabled", "memory_audit_enabled")
         _clean = {k: bool(_saved[k]) for k in _allowed if k in _saved}
         if isinstance(_saved.get("photo_look"), str) and _saved["photo_look"].strip():
             _clean["photo_look"] = _saved["photo_look"].strip()
@@ -562,6 +685,7 @@ def apply_full_backup(data):
         st.session_state.photo_ref_direct = bool(_clean.get("photo_ref_direct", st.session_state.get("photo_ref_direct", False)))
         st.session_state.photo_ref_off = bool(_clean.get("photo_ref_off", st.session_state.get("photo_ref_off", False)))
         st.session_state.intimate_enabled = bool(_clean.get("intimate_enabled", st.session_state.get("intimate_enabled", True)))
+        st.session_state.memory_audit_enabled = bool(_clean.get("memory_audit_enabled", st.session_state.get("memory_audit_enabled", True)))
 
     if isinstance(data.get("event_state"), dict):
         save_event_state(data["event_state"])
@@ -879,6 +1003,217 @@ def auto_compress_memory(current_profile, new_memory=""):
     profile = rebuild_profile(current_profile, clean)
     compressed, _changed = compress_memory_if_needed(profile)
     return compressed
+
+# 🌟 记忆校准：对照聊天记录，把记忆“提炼 + 纠错”——
+# 删掉聊天记录里完全没有依据 / 明确矛盾的条目，补上聊天里发生过却漏记的事。
+# 只做增量修改，拿不准的一律保留；删掉的条目会写进 memory_archive.txt 留档。
+def _chat_digest_for_audit(max_chars=None):
+    """把最近的聊天记录拼成一段摘要，给记忆校准用。"""
+    max_chars = max_chars or MEMORY_AUDIT_MAX_CHARS
+    try:
+        msgs = st.session_state.get("messages", [])
+    except Exception:
+        msgs = []
+    if len(msgs) <= 1:
+        msgs = [{"role": "system", "content": ""}] + load_memory()
+    lines = []
+    for m in msgs[1:]:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        txt = re.sub(r'\s+', ' ', str(m.get("content", ""))).strip()
+        if not txt:
+            continue
+        if m.get("event"):
+            lines.append("〔剧情：" + txt[:40] + "〕")
+            continue
+        who = "宝宝" if role == "user" else "我"
+        _t = str(m.get("time", "")).strip()
+        lines.append((f"[{_t}] " if _t else "") + who + "：" + txt[:120])
+    digest = "\n".join(lines)
+    if len(digest) > max_chars:
+        digest = digest[-max_chars:]
+        digest = digest.split("\n", 1)[-1]   # 从头是半句话，切掉
+    return digest
+
+def _extract_json_object(raw):
+    """从模型回复里抠出第一个完整的 JSON 对象（容忍 ```json 包裹和前后废话）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r'^```(?:json)?|```$', '', text, flags=re.M).strip()
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(text[start:i + 1])
+                except Exception:
+                    return None
+    return None
+
+def save_memory_audit_report(report):
+    try:
+        with open(MEMORY_AUDIT_FILE, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def load_memory_audit_report():
+    if os.path.exists(MEMORY_AUDIT_FILE):
+        try:
+            with open(MEMORY_AUDIT_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+def audit_memory_with_chat(force=False):
+    """对照聊天记录校准长期记忆，返回报告 dict。失败时记忆原样不动。"""
+    profile = load_profile()
+    entries = parse_memory_entries(profile)
+    report = {"time": get_bj_time().strftime("%Y-%m-%d %H:%M"), "kept": len(entries),
+              "dropped": [], "rewritten": [], "added": [], "error": "", "changed": False}
+    if len(entries) < 2:
+        report["error"] = "长期记忆还太少，先多聊几句再校准"
+        return report
+    digest = _chat_digest_for_audit()
+    if len(digest) < 80:
+        report["error"] = "聊天记录太少，先多聊几句再校准"
+        return report
+
+    prompt = (
+        "你是记忆校对员。下面是【长期记忆】条目和最近的【聊天记录】。\n"
+        "请逐条核对，把它们分成四类：\n"
+        "1. keep：聊天记录能对上，或属于更早发生的事（聊天记录没覆盖但也不矛盾）——一律保留。\n"
+        "2. drop：聊天记录明确否认/没发生过，或明显编造、聊天里找不到任何依据的条目。"
+        "拿不准的一律 keep，绝不能因为「聊天记录里没提到」就删。\n"
+        "3. rewrite：记错了细节（时间、地点、称呼、事实）的条目，给出更正后的写法。\n"
+        f"4. add：聊天记录里发生过、但记忆里漏掉的具体事件/约定/喜好，最多 {MEMORY_AUDIT_MAX_ADD} 条，每条不超过 40 字。\n"
+        "只输出 JSON，不要解释：\n"
+        '{"keep": ["条目原文"], "drop": [{"entry": "条目原文", "reason": "为什么删"}], '
+        '"rewrite": [{"old": "条目原文", "new": "更正后的写法"}], "add": ["新条目"]}\n\n'
+        "【长期记忆】\n" + "\n".join("- " + e for e in entries) +
+        "\n\n【聊天记录】\n" + digest
+    )
+    try:
+        res = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2, max_tokens=900
+        )
+        raw = res.choices[0].message.content or ""
+    except Exception as e:
+        report["error"] = f"校准调用失败：{e}"
+        save_memory_audit_report(report)
+        return report
+
+    data = _extract_json_object(raw)
+    if not isinstance(data, dict):
+        report["error"] = "模型没有返回可用的校准结果，本次跳过"
+        save_memory_audit_report(report)
+        return report
+
+    valid = set(entries)
+    drop_map = {}
+    _drops = data.get("drop")
+    if isinstance(_drops, list):
+        for item in _drops:
+            if isinstance(item, str):
+                item = {"entry": item, "reason": ""}
+            if not isinstance(item, dict):
+                continue
+            entry = str(item.get("entry") or "").strip()
+            reason = str(item.get("reason") or "").strip()[:60]
+            if entry in valid and entry not in drop_map:
+                drop_map[entry] = reason or "聊天记录里没有依据"
+
+    # 安全阀：一次要删超过一半，几乎肯定是模型抽风，整次作废
+    if drop_map and len(drop_map) > max(2, len(entries) // 2):
+        report["error"] = "模型一次要删太多，已作废本次校准"
+        save_memory_audit_report(report)
+        return report
+
+    rewrite_map = {}
+    _rewrites = data.get("rewrite")
+    if isinstance(_rewrites, list):
+        for item in _rewrites:
+            if not isinstance(item, dict):
+                continue
+            old = str(item.get("old") or "").strip()
+            new = str(item.get("new") or "").strip()
+            if old in valid and old not in drop_map and 3 <= len(new) <= 60:
+                rewrite_map[old] = new
+
+    adds = []
+    _adds = data.get("add")
+    if isinstance(_adds, list):
+        for item in _adds:
+            t = re.sub(r'^\s*(?:[-•·]|\d+[\.\、\)])\s*', '', str(item or "")).strip().strip(" ：:")
+            if not (3 <= len(t) <= 60):
+                continue
+            if any(t in e or (len(t) > 4 and e in t) or _entry_similarity(t, e) >= 0.85 for e in entries):
+                continue
+            if any(_entry_similarity(t, a) >= 0.85 for a in adds):
+                continue
+            adds.append(t)
+            if len(adds) >= MEMORY_AUDIT_MAX_ADD:
+                break
+
+    new_entries = []
+    for e in entries:
+        if e in drop_map:
+            continue
+        new_entries.append(rewrite_map.get(e, e))
+    new_entries.extend(adds)
+    new_entries = merge_duplicate_entries(new_entries)
+    new_entries = archive_overflow(new_entries)
+
+    report["dropped"] = [{"entry": k, "reason": v} for k, v in drop_map.items()]
+    report["rewritten"] = [{"old": k, "new": v} for k, v in rewrite_map.items()]
+    report["added"] = adds
+    report["kept"] = len(new_entries) - len(adds)
+
+    if drop_map or rewrite_map or adds or new_entries != entries:
+        core = profile.split("【长期记忆】", 1)[0].strip() if "【长期记忆】" in profile else profile.strip()
+        new_profile = build_profile(core, new_entries)
+        if new_profile.strip() and new_profile.strip() != profile.strip():
+            with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+                f.write(new_profile)
+            try:
+                if st.session_state.get("messages"):
+                    st.session_state.messages[0]["content"] = new_profile
+            except Exception:
+                pass
+            if drop_map:
+                try:
+                    with open(MEMORY_ARCHIVE_FILE, "a", encoding="utf-8") as f:
+                        for k, v in drop_map.items():
+                            f.write(f"[{report['time']} 校准删除] {k}（{v}）\n")
+                except Exception:
+                    pass
+            report["changed"] = True
+    save_memory_audit_report(report)
+    return report
 
 DIARY_ANGLES = [
     "等你的消息，等了半天才等来一句",
@@ -2313,6 +2648,8 @@ if "last_photo_ts" not in st.session_state:
     st.session_state.last_photo_ts = 0
 if "intimate_enabled" not in st.session_state:
     st.session_state.intimate_enabled = bool(_SAVED.get("intimate_enabled", True))
+if "memory_audit_enabled" not in st.session_state:
+    st.session_state.memory_audit_enabled = bool(_SAVED.get("memory_audit_enabled", True))
 if "last_intimate_ts" not in st.session_state:
     st.session_state.last_intimate_ts = 0
 if "last_intimate_text" not in st.session_state:
@@ -2352,7 +2689,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v21")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v23")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2667,6 +3004,44 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     _mem_entries = parse_memory_entries(load_profile())
     st.caption(f"🧠 长期记忆：{len(_mem_entries)}/{MEMORY_MAX_ENTRIES} 条（满了会自动把早期记忆合并压缩，不删细节）")
+
+    # ↩️ 撤回时顺手清理了哪些记忆，这里给个交代（宝宝可以自己核对）
+    _last_forget = st.session_state.get("last_forget_report") or {}
+    if _last_forget:
+        _forget_bits = []
+        if _last_forget.get("entries"):
+            _forget_bits.append(f"{len(_last_forget['entries'])} 条长期记忆")
+        if _last_forget.get("asked"):
+            _forget_bits.append(f"{len(_last_forget['asked'])} 个问过的问题")
+        if _last_forget.get("scene"):
+            _forget_bits.append("场景记忆")
+        if _forget_bits:
+            st.caption("↩️ 上次撤回时，顺手清理了：" + "、".join(_forget_bits) + "。")
+            with st.expander("看看具体清理了什么"):
+                for _e in (_last_forget.get("entries") or []):
+                    st.caption(f"- 记忆：{_e}")
+                for _q in (_last_forget.get("asked") or []):
+                    st.caption(f"- 问题：{_q}")
+                if _last_forget.get("scene"):
+                    st.caption("- 场景：已作废")
+
+    # 🧠 长期记忆逐条管理：哪条记错了、不想让她记住，点 🗑 就能删
+    if _mem_entries:
+        with st.expander(f"🧠 管理长期记忆（{len(_mem_entries)} 条，可逐条删）"):
+            st.caption("觉得哪条记错了 / 不想让她记住，点后面的 🗑 就能删掉。")
+            for _mi, _me in enumerate(_mem_entries):
+                _mc1, _mc2 = st.columns([0.88, 0.12])
+                _mc1.markdown(f"- {_me}")
+                if _mc2.button("🗑", key=f"mem_del_{_mi}", help="删掉这条记忆"):
+                    _core = load_profile().split("【长期记忆】", 1)[0].strip()
+                    _np = build_profile(_core, [x for x in _mem_entries if x != _me])
+                    with open(PROFILE_FILE, "w", encoding="utf-8") as f:
+                        f.write(_np)
+                    st.session_state.messages[0]["content"] = _np
+                    note_memory_updated(st.session_state.messages)
+                    st.toast("🧠 已删掉这条记忆", icon="🧠")
+                    time.sleep(0.4)
+                    st.rerun()
     if GITHUB_TOKEN and GITHUB_REPO:
         _cloud_n = load_memory_cloud_count()
         _cloud_ts, _cloud_ok = load_memory_cloud_status()
@@ -2678,6 +3053,53 @@ with st.expander("🧠 点击展开：面板与设置"):
             st.caption(f"☁️ 记忆云备份：已累计 {_cloud_n}/{MEMORY_CLOUD_EVERY} 条更新，每满 {MEMORY_CLOUD_EVERY} 条自动备份一次 ｜ 还没自动备份过")
     else:
         st.caption("☁️ 记忆云备份：未配置 GITHUB_TOKEN / GITHUB_REPO，暂不能自动备份")
+    # 🧠 记忆校准：对照聊天记录做“提炼 + 纠错”——删掉没依据的、补上漏掉的
+    _audit_now = st.toggle("每次记忆更新时，自动对照聊天记录校准（删掉没依据的、补上漏掉的）",
+                           value=st.session_state.memory_audit_enabled)
+    if _audit_now != st.session_state.memory_audit_enabled:
+        st.session_state.memory_audit_enabled = _audit_now
+        save_settings(memory_audit_enabled=_audit_now)
+    _audit_last = load_memory_audit_report()
+    if _audit_last:
+        if _audit_last.get("error"):
+            st.caption(f"🧠 上次校准：{_audit_last.get('time', '')} · {_audit_last['error']}")
+        else:
+            _audit_bits = []
+            if _audit_last.get("dropped"):
+                _audit_bits.append(f"删了 {len(_audit_last['dropped'])} 条没依据的")
+            if _audit_last.get("rewritten"):
+                _audit_bits.append(f"更正 {len(_audit_last['rewritten'])} 条记错的")
+            if _audit_last.get("added"):
+                _audit_bits.append(f"补了 {len(_audit_last['added'])} 条漏掉的")
+            st.caption(f"🧠 上次校准：{_audit_last.get('time', '')} · 现在共 {_audit_last.get('kept', len(_mem_entries))} 条"
+                       + ("（" + "、".join(_audit_bits) + "）" if _audit_bits else "（核对过，无需修改）"))
+    if _audit_last and (_audit_last.get("dropped") or _audit_last.get("rewritten") or _audit_last.get("added")):
+        with st.expander("🔍 看看上次校准具体改了什么"):
+            for _d in (_audit_last.get("dropped") or []):
+                st.caption(f"- 删掉：{_d.get('entry', '')}（{_d.get('reason', '')}）")
+            for _r in (_audit_last.get("rewritten") or []):
+                st.caption(f"- 更正：{_r.get('old', '')} → {_r.get('new', '')}")
+            for _a in (_audit_last.get("added") or []):
+                st.caption(f"- 补上：{_a}")
+    if st.button("🧠 立即对照聊天记录校准记忆", width="stretch"):
+        with st.spinner("正在对照聊天记录核对记忆…"):
+            _audit_rep = audit_memory_with_chat()
+        if _audit_rep.get("error"):
+            st.warning(_audit_rep["error"])
+        elif _audit_rep.get("changed"):
+            note_memory_updated(st.session_state.messages)
+            _audit_bits = []
+            if _audit_rep.get("dropped"):
+                _audit_bits.append(f"删了 {len(_audit_rep['dropped'])} 条没依据的")
+            if _audit_rep.get("rewritten"):
+                _audit_bits.append(f"更正了 {len(_audit_rep['rewritten'])} 条记错的")
+            if _audit_rep.get("added"):
+                _audit_bits.append(f"补了 {len(_audit_rep['added'])} 条漏掉的")
+            st.success("🧠 记忆已校准：" + "、".join(_audit_bits))
+        else:
+            st.info("这次核对下来，记忆和聊天记录都对得上，没有要改的。")
+        time.sleep(1.0)
+        st.rerun()
     if st.button("🧠 立即压缩早期记忆（合并重复，保留最近）", width="stretch"):
         _new_profile, _changed = compress_memory_if_needed(load_profile(), force=True)
         if _changed:
@@ -3255,7 +3677,11 @@ def run_chat():
                         if st.button("↩️ 撤回", key=f"recall_{_gi}", type="tertiary",
                                      help="撤回这条消息：连她那句回复一起消失，她也不会记得"):
                             if recall_message(_gi):
-                                st.toast("↩️ 已撤回，她好像没听见……", icon="↩️")
+                                _fsum = _forget_summary_text()
+                                if _fsum:
+                                    st.toast("↩️ 已撤回" + _fsum, icon="🧠")
+                                else:
+                                    st.toast("↩️ 已撤回，她好像没听见……", icon="↩️")
                             st.rerun()
                 if st.session_state.voice_enabled and msg.get("audio"):
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
@@ -3518,7 +3944,8 @@ def handle_chat_input(prompt):
         if prompt.strip() in ("/撤回", "撤回", "/recall"):
             _pos = recallable_user_positions()
             if _pos and recall_message(_pos[-1]):
-                st.toast("↩️ 已撤回上一条消息，她也一起忘了", icon="↩️")
+                _fsum = _forget_summary_text()
+                st.toast("↩️ 已撤回上一条消息，她也一起忘了" + (_fsum or ""), icon="🧠" if _fsum else "↩️")
             else:
                 st.toast("没有可以撤回的消息了", icon="↩️")
             st.rerun()
@@ -3734,11 +4161,32 @@ def handle_chat_input(prompt):
                         else:
                             # 最近没什么新事，但如果长期记忆已经超过上限，也借这次机会压缩一下
                             updated_profile = auto_compress_memory(current_profile)
-                        # 如果 memory 发生了变化，才保存并刷新
-                        if updated_profile != current_profile:
+                        # 如果 memory 发生了变化，才保存
+                        _mem_changed = updated_profile != current_profile
+                        if _mem_changed:
                             with open(PROFILE_FILE, "w", encoding="utf-8") as f: f.write(updated_profile)
+
+                        # 🧠 记忆校准：对照聊天记录，删掉没依据的、补上漏掉的
+                        _audit_note = ""
+                        if st.session_state.get("memory_audit_enabled", True):
+                            try:
+                                _audit_rep = audit_memory_with_chat()
+                                if _audit_rep.get("changed"):
+                                    _mem_changed = True
+                                    _audit_bits = []
+                                    if _audit_rep.get("dropped"):
+                                        _audit_bits.append(f"删了 {len(_audit_rep['dropped'])} 条")
+                                    if _audit_rep.get("rewritten"):
+                                        _audit_bits.append(f"更正 {len(_audit_rep['rewritten'])} 条")
+                                    if _audit_rep.get("added"):
+                                        _audit_bits.append(f"补了 {len(_audit_rep['added'])} 条")
+                                    _audit_note = "（" + "、".join(_audit_bits) + "）"
+                            except Exception:
+                                pass
+
+                        if _mem_changed:
                             note_memory_updated(st.session_state.messages)  # 满 2 条记忆更新 → 自动云备份
-                            st.toast("💾 记忆更新成功！", icon="📖")
+                            st.toast(f"💾 记忆更新成功！{_audit_note}", icon="📖")
                             st.rerun() 
                                 
                 except Exception as e:
