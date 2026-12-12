@@ -11,9 +11,11 @@ import re
 import uuid
 import difflib
 import requests 
+import urllib.parse 
 from PIL import Image 
 import io           
 import random 
+import inspect 
 from functools import lru_cache 
 
 try:
@@ -154,6 +156,7 @@ ASKED_Q_FILE = "asked_questions.json"   # 今天她已经问过的问题（自�
 SCENE_FILE = "scene_state.json"         # 当前场景 + 今天已经聊定的事，让她的回复和剧情顺着往下演
 ASKED_Q_MAX = 24                        # 最多记这么多条，再多就丢最早的
 SCENE_MAX_DONE = 6                      # “今天已经聊定的事”最多记 6 条
+SCENE_TTL_MINUTES = 120                 # 场景记忆超过 2 小时没更新就当过期，不再拿来演（防止凌晨的浴室/床上场景一直沿用）
 MEMORY_CLOUD_COUNTER_FILE = "memory_cloud_counter.txt"  # 记忆更新计数：每满 N 次自动云备份一次
 MEMORY_CLOUD_STATUS_FILE = "memory_cloud_status.txt"    # 上次自动云备份的时间与结果（时间|ok / 时间|fail）
 MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自动整包备份到云端
@@ -1060,7 +1063,35 @@ def _scene_hint():
     done = [str(x) for x in (data.get("done") or []) if str(x).strip()]
     lines = []
     if scene:
-        lines.append(f"【当前场景（必须顺着往下演，不要重新开场）】：{scene}")
+        # 🕰️ 场景记忆会过期：太久没更新（比如凌晨的“浴室洗澡”到了清晨还在用）就不再硬塞给模型
+        _expired = False
+        try:
+            _upd = datetime.datetime.strptime(data.get("updated_at", ""), "%Y-%m-%d %H:%M")
+            _age_min = (get_bj_time() - _upd).total_seconds() / 60.0
+            if _age_min > SCENE_TTL_MINUTES:
+                _expired = True
+        except Exception:
+            pass
+        # 🔍 场景和最近几条对话对不上（场景里提到的地点，最近没人提）→ 也当成过期
+        if not _expired:
+            try:
+                _recent_txt = " ".join(
+                    _plain_text(m.get("content", "")) for m in st.session_state.get("messages", [])[1:][-6:]
+                )
+                if len(_recent_txt.strip()) >= 6:
+                    _loc_words = ["浴室", "洗澡", "厨房", "客厅", "卧室", "床上", "沙发", "阳台",
+                                  "门外", "门口", "楼下", "车里", "公司", "学校", "超市", "公园",
+                                  "餐厅", "餐桌", "医院", "电梯", "商场"]
+                    _scene_locs = [w for w in _loc_words if w in scene]
+                    if _scene_locs and not any(w in _recent_txt for w in _scene_locs):
+                        _expired = True
+            except Exception:
+                pass
+        if _expired:
+            lines.append("【场景提示】：你记得的那个旧场景（" + scene +
+                         "）已经过去了，别再接着演；按宝宝最近这几句话里你们实际所在的地方来。")
+        else:
+            lines.append(f"【当前场景（必须顺着往下演，不要重新开场）】：{scene}")
     if done:
         lines.append("【今天已经聊定的事（不要再确认、不要再重问）】：" + "；".join(done))
     return ("\n" + "\n".join(lines)) if lines else ""
@@ -2321,7 +2352,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v17")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v21")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -2662,6 +2693,7 @@ with st.expander("🧠 点击展开：面板与设置"):
     st.write("---")
     
     st.write("### 🖼️ 图片上传中心")
+    st.caption("想让她看视频：把抖音 / 快手 / 小红书 / B站 / YouTube 的分享链接当消息发给她就行（会读标题、简介和封面）。")
     col_av1, col_av2 = st.columns(2)
     with col_av1:
         avatar_image = st.file_uploader("她的头像", type=["jpg", "jpeg", "png"], key="ai_avatar_upload")
@@ -2678,54 +2710,10 @@ with st.expander("🧠 点击展开：面板与设置"):
             time.sleep(0.5)
             st.rerun()
             
-    st.write("**📸 发送照片给她看**")
-    if "chat_img_key" not in st.session_state:
-        st.session_state.chat_img_key = str(uuid.uuid4())
-        
-    uploaded_img = st.file_uploader("选择一张图片发给她", type=["jpg", "jpeg", "png"], key=st.session_state.chat_img_key, label_visibility="collapsed")
-
-    if uploaded_img is not None and client_vision:
-        with st.spinner("司徒静秋正在看图片..."):
-            try:
-                img = Image.open(uploaded_img)
-                img.thumbnail((800, 800)) 
-                
-                buffer = io.BytesIO()
-                if img.mode in ("RGBA", "P"):
-                    img = img.convert("RGB")
-                img.save(buffer, format="JPEG", quality=80) 
-                img_bytes = buffer.getvalue()
-                img_b64 = base64.b64encode(img_bytes).decode("utf-8")
-                
-                vision_res = client_vision.chat.completions.create(
-                    model="glm-4v-flash", 
-                    messages=[
-                        {"role": "user", "content": [
-                            {"type": "text", "text": "你是司徒静秋，这是你男朋友（宝宝）发给你的图片。请用不超过20个字，以女友的口吻简短、傲娇或温柔地回应这张图的内容。"},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}}
-                        ]}
-                    ],
-                    temperature=1.0
-                )
-                img_response = vision_res.choices[0].message.content
-                
-                now_str = get_bj_time().strftime("%m-%d %H:%M")
-                st.session_state.messages.append({"role": "user", "content": "（发来了一张图片）", "time": now_str})
-                
-                chunks = [c.strip() for c in re.split(r'[|｜\n]', img_response) if c.strip()]
-                if len(chunks) == 1: chunks = [img_response]
-                
-                for chunk in chunks:
-                    audio_b64, dur = generate_audio_base64(chunk, load_voice())
-                    new_msg = {"role": "assistant", "content": chunk, "time": now_str}
-                    if audio_b64: new_msg["audio"] = audio_b64
-                    st.session_state.messages.append(new_msg)
-                
-                save_memory(st.session_state.messages)
-                st.session_state.chat_img_key = str(uuid.uuid4()) 
-                st.rerun()
-            except Exception as e:
-                st.error(f"视觉模型报错：{e}")
+    st.write("**📎 怎么发图片 / 视频给她**")
+    st.caption("现在不用在这里传图了：**在下方聊天输入框点回形针 📎，可以选 1~3 张图片，和文字一起发出去**"
+               "（比如「你看这个，像不像我们上次去的地方」——她会结合你的话理解你发图想干嘛）。"
+               "视频：把分享链接直接粘进输入框，后面可以再跟一句话说明你想让她看什么。")
 
     st.write("---")
     st.write("**☁️ 天气设置**")
@@ -2805,6 +2793,413 @@ with st.expander("🧠 点击展开：面板与设置"):
         st.rerun()
 
 # ================= 8. 聊天与智能感知核心 =================
+# ================= 4.5 视频分享：让她“看”宝宝发来的视频（读标题/简介/封面） =================
+VIDEO_PLATFORM_WORDS = [
+    ("douyin", "抖音"), ("iesdouyin", "抖音"), ("amemv", "抖音"),
+    ("huoshan", "抖音火山版"),
+    ("kuaishou", "快手"), ("gifshow", "快手"), ("chenzhongtech", "快手"),
+    ("xiaohongshu", "小红书"), ("xhslink", "小红书"),
+    ("bilibili", "B站"), ("b23.tv", "B站"),
+    ("youtube", "YouTube"), ("youtu.be", "YouTube"),
+    ("weibo", "微博"), ("t.cn", "微博"),
+    ("ixigua", "西瓜视频"), ("haokan", "好看视频"), ("quanmin", "全民小视频"),
+    ("weishi", "微视"), ("channels.weixin", "视频号"), ("finder.video.qq", "视频号"),
+    ("pipix", "皮皮虾"), ("izuiyou", "最右"), ("miaopai", "秒拍"), ("meipai", "美拍"),
+    ("youku", "优酷"), ("v.qq.com", "腾讯视频"), ("iqiyi", "爱奇艺"), ("sohu", "搜狐视频"),
+]
+VIDEO_URL_RE = re.compile(r'https?://[^\s，。！？、）)】\]"\'<>]+')
+VIDEO_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+            "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+WECHAT_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.44(0x18002c2c) "
+             "NetType/WIFI Language/zh_CN")
+
+
+def _video_platform_name(url):
+    low = (url or "").lower()
+    for key, name in VIDEO_PLATFORM_WORDS:
+        if key in low:
+            return name
+    return "视频"
+
+
+def _html_unescape(text):
+    return (text.replace("&amp;", "&").replace("&quot;", '"')
+                .replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">"))
+
+
+def _html_meta(html_text):
+    """从网页 HTML 里抠 og:title / og:description / og:image（两种属性顺序都兼容）。"""
+    def pick(names):
+        for prop in names:
+            for pat in (
+                r'<meta[^>]+(?:property|name)=["\']' + re.escape(prop) + r'["\'][^>]+content=["\']([^>]*?)["\']',
+                r'<meta[^>]+content=["\']([^>]*?)["\'][^>]+(?:property|name)=["\']' + re.escape(prop) + r'["\']',
+            ):
+                found = re.search(pat, html_text, re.I | re.S)
+                if found and found.group(1).strip():
+                    return _html_unescape(re.sub(r"\s+", " ", found.group(1)).strip())
+        return ""
+
+    return {
+        "title": pick(["og:title", "twitter:title", "title"]),
+        "desc": pick(["og:description", "twitter:description", "description"]),
+        "cover": pick(["og:image", "twitter:image", "image"]),
+    }
+
+
+def _pick_str(node, keys):
+    for key in keys:
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, dict):
+            for sub in ("url", "contentUrl", "thumbnailUrl", "name"):
+                if isinstance(value.get(sub), str) and value[sub].strip():
+                    return value[sub].strip()
+        if isinstance(value, list) and value:
+            first = value[0]
+            if isinstance(first, str) and first.strip():
+                return first.strip()
+            if isinstance(first, dict):
+                for sub in ("url", "contentUrl", "thumbnailUrl"):
+                    if isinstance(first.get(sub), str) and first[sub].strip():
+                        return first[sub].strip()
+    return ""
+
+
+def _json_ld_meta(html_text):
+    """解析 JSON-LD（VideoObject / Article 等），腾讯视频、优酷、搜狐等常用这种方式。"""
+    result = {"title": "", "desc": "", "cover": ""}
+    for block in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+                             html_text or "", re.I | re.S):
+        try:
+            data = json.loads(block.group(1).strip())
+        except Exception:
+            continue
+        nodes, stack = [], [data]
+        while stack and len(nodes) < 80:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                nodes.append(cur)
+                stack.extend([v for v in cur.values() if isinstance(v, (dict, list))])
+            elif isinstance(cur, list):
+                stack.extend([v for v in cur if isinstance(v, (dict, list))])
+        for node in nodes:
+            node_type = str(node.get("@type") or "")
+            if not any(t in node_type for t in ("Video", "Article", "Movie", "Clip", "Posting", "ItemList")):
+                continue
+            title = _pick_str(node, ("name", "headline", "title"))
+            desc = _pick_str(node, ("description", "abstract", "text"))
+            cover = _pick_str(node, ("thumbnailUrl", "image", "thumbnail"))
+            if title or desc:
+                result = {"title": title, "desc": desc, "cover": cover}
+                if title and desc:
+                    return result
+    return result
+
+
+def _douyin_meta(html_text):
+    """抖音分享页常把视频信息塞在 RENDER_DATA / _ROUTER_DATA 的 URL 编码 JSON 里。"""
+    for block in re.finditer(r'<script[^>]+id=["\'](?:RENDER_DATA|_ROUTER_DATA)["\'][^>]*>(.*?)</script>',
+                             html_text or "", re.I | re.S):
+        raw = block.group(1).strip()
+        try:
+            raw = urllib.parse.unquote(raw)
+        except Exception:
+            pass
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        found = {}
+
+        def walk(node, depth=0):
+            if depth > 14 or not isinstance(node, (dict, list)):
+                return
+            if isinstance(node, dict):
+                if not found.get("desc"):
+                    for key in ("desc", "aweme_desc", "caption", "title"):
+                        value = node.get(key)
+                        if isinstance(value, str) and len(value.strip()) >= 4:
+                            found["desc"] = value.strip()
+                            break
+                if not found.get("author"):
+                    for key in ("nickname", "author_name", "unique_id"):
+                        value = node.get(key)
+                        if isinstance(value, str) and value.strip():
+                            found["author"] = value.strip()
+                            break
+                if not found.get("cover"):
+                    for key in ("origin_cover", "cover", "dynamic_cover"):
+                        value = node.get(key)
+                        if isinstance(value, dict):
+                            urls = value.get("url_list") or value.get("urlList") or []
+                            if urls and isinstance(urls[0], str):
+                                found["cover"] = urls[0]
+                                break
+                for value in node.values():
+                    walk(value, depth + 1)
+            else:
+                for value in node:
+                    walk(value, depth + 1)
+
+        walk(data)
+        if found.get("desc") or found.get("author"):
+            desc = found.get("desc") or ""
+            if found.get("author"):
+                desc = (desc + "（作者：" + found["author"] + "）") if desc else ("作者：" + found["author"])
+            return {"title": "", "desc": desc[:150], "cover": found.get("cover", "")}
+    return {"title": "", "desc": "", "cover": ""}
+
+
+def _bilibili_meta(text):
+    """B站公开 API：传 URL 或页面 HTML 都行（短链先解出 BV 号）。"""
+    found = re.search(r"(BV[0-9A-Za-z]{10})", text or "")
+    if not found:
+        return {}
+    try:
+        api = requests.get("https://api.bilibili.com/x/web-interface/view",
+                           params={"bvid": found.group(1)},
+                           headers={"User-Agent": VIDEO_UA, "Referer": "https://www.bilibili.com/"},
+                           timeout=8)
+        if api.status_code != 200:
+            return {}
+        data = (api.json() or {}).get("data") or {}
+        if not data:
+            return {}
+        owner = str(((data.get("owner") or {}).get("name")) or "")
+        desc = str(data.get("desc") or "").strip()
+        if owner:
+            desc = (desc + "（UP主：" + owner + "）") if desc else ("UP主：" + owner)
+        return {"title": str(data.get("title") or ""), "desc": desc, "cover": str(data.get("pic") or "")}
+    except Exception:
+        return {}
+
+
+def _douyin_share_page(original_url, final_url):
+    """抖音正文页是 JS 空壳时，改抓 iesdouyin 分享页 / 老 API。"""
+    if "douyin" not in ((original_url or "") + (final_url or "")):
+        return {}
+    video_id = ""
+    for text in (final_url, original_url):
+        found = re.search(r"/(?:video|note)/(\d{10,25})", text or "") or re.search(r"(\d{15,25})", text or "")
+        if found:
+            video_id = found.group(1)
+            break
+    if not video_id:
+        return {}
+    for link in (f"https://www.iesdouyin.com/share/video/{video_id}/",
+                 f"https://www.iesdouyin.com/web/api/v2/aweme/iteminfo/?item_ids={video_id}"):
+        try:
+            resp = requests.get(link, headers={"User-Agent": VIDEO_UA}, timeout=8, allow_redirects=True)
+            if resp.status_code != 200:
+                continue
+            for parser in (_html_meta, _douyin_meta, _json_ld_meta):
+                got = parser(resp.text or "")
+                if got.get("title") or got.get("desc"):
+                    return got
+        except Exception:
+            continue
+    return {}
+
+
+def _describe_video_cover(cover_bytes):
+    if not cover_bytes or client_vision is None:
+        return ""
+    try:
+        cover_b64 = base64.b64encode(cover_bytes).decode("utf-8")
+        res = client_vision.chat.completions.create(
+            model="glm-4v-flash",
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": "这是视频封面的截图。用20字以内客观描述画面：人物、场景、画面上的字幕或字。"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{cover_b64}"}},
+            ]}],
+            temperature=0.3, max_tokens=60,
+        )
+        return ((res.choices[0].message.content or "").strip())[:60]
+    except Exception:
+        return ""
+
+
+def _cover_desc_from_url(cover_url, referer=""):
+    if not cover_url:
+        return ""
+    try:
+        resp = requests.get(cover_url, headers={"User-Agent": VIDEO_UA, "Referer": referer or ""}, timeout=8)
+        if resp.status_code == 200 and len(resp.content) > 2000:
+            return _describe_video_cover(resp.content)
+    except Exception:
+        pass
+    return ""
+
+
+VIDEO_PLATFORM_NOISE = ("记录美好生活", "来抖音", "抖音短视频", "抖音官网", "快手", "小红书",
+                        "哔哩哔哩", "bilibili", "微博", "西瓜视频", "好看视频", "视频号", "微视",
+                        "皮皮虾", "最右", "秒拍", "美拍", "优酷", "腾讯视频", "爱奇艺",
+                        "搜狐视频", "下载客户端", "打开APP", "扫码", "登录")
+
+
+def _clean_video_text(text):
+    """去掉平台通用文案（“来抖音记录美好生活”、标题后缀“- 抖音”等），剩下真内容才算数。"""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    value = re.sub(r"\s*[-_|—]\s*(抖音|快手|小红书|哔哩哔哩|bilibili|微博|西瓜视频|好看视频|腾讯视频|优酷|爱奇艺|搜狐视频)\s*$",
+                   "", value, flags=re.I).strip()
+    value = re.sub(r"^(抖音|快手|小红书|哔哩哔哩|B站|微博|西瓜视频)[:：\s]+", "", value).strip()
+    if not value:
+        return ""
+    probe = value
+    for noise in VIDEO_PLATFORM_NOISE:
+        probe = probe.replace(noise, "")
+    probe = re.sub(r"[，,。.!！?？…：:\s\d年月日已于在发布收获个喜欢关注点赞评论分享以及和的了打开客户端扫码登录记录美好生活]+",
+                   "", probe)
+    if len(probe) < 6:
+        return ""
+    return value
+
+
+def _inline_json_meta(html_text):
+    """从页面内嵌 JSON/脚本里再挖一次标题/简介（抖音、快手这类 JS 页面兜底）。"""
+    found = {"title": "", "desc": "", "author": "", "cover": ""}
+    text = html_text or ""
+    for target, keys in (("title", ("title", "item_title", "share_title")),
+                         ("desc", ("desc", "aweme_desc", "caption")),
+                         ("author", ("nickname", "author_name"))):
+        for key in keys:
+            match = re.search(r'"' + re.escape(key) + r'"\s*:\s*"((?:[^"\\]|\\.){4,200})"', text)
+            if not match:
+                continue
+            raw = match.group(1)
+            try:
+                raw = json.loads('"' + raw + '"')
+            except Exception:
+                pass
+            if _clean_video_text(raw):
+                found[target] = raw
+                break
+    if found["author"] and not found["desc"]:
+        found["desc"] = "作者：" + found["author"]
+    return found
+
+
+def fetch_video_meta(url):
+    """尽力抓视频的公开信息：分享卡 meta → 微信 UA 兜底 → JSON-LD → 抖音专用解析 → B站 API。"""
+    meta = {"url": url, "platform": _video_platform_name(url),
+            "title": "", "desc": "", "cover_desc": "", "error": ""}
+    try:
+        if "youtube.com" in url or "youtu.be" in url:
+            oe = requests.get("https://www.youtube.com/oembed",
+                              params={"url": url, "format": "json"},
+                              headers={"User-Agent": VIDEO_UA}, timeout=8)
+            if oe.status_code == 200:
+                info = oe.json()
+                meta["title"] = str(info.get("title") or "")[:120]
+                meta["desc"] = ("UP主：" + str(info.get("author_name") or ""))[:150]
+                meta["cover_desc"] = _cover_desc_from_url(str(info.get("thumbnail_url") or ""), url)
+                return meta
+
+        resp = requests.get(url, headers={"User-Agent": VIDEO_UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+                            timeout=10, allow_redirects=True)
+        if resp.status_code != 200:
+            meta["error"] = f"HTTP {resp.status_code}"
+            return meta
+        final_url = getattr(resp, "url", "") or url
+        page = resp.text or ""
+
+        # B站：公开 API 最稳
+        if "bilibili" in (final_url + url):
+            bili = _bilibili_meta(final_url) or _bilibili_meta(page)
+            if bili.get("title") or bili.get("desc"):
+                meta["title"] = str(bili.get("title") or "")[:120]
+                meta["desc"] = str(bili.get("desc") or "")[:150]
+                meta["cover_desc"] = _cover_desc_from_url(str(bili.get("cover") or ""), final_url)
+                return meta
+
+        got = _html_meta(page)
+        if not got["title"] and not got["desc"]:
+            # 不少国内平台只对微信内置浏览器/分享爬虫返回卡片信息
+            try:
+                resp2 = requests.get(final_url, headers={"User-Agent": WECHAT_UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+                                     timeout=10, allow_redirects=True)
+                if resp2.status_code == 200:
+                    page = resp2.text or page
+                    got = _html_meta(page)
+            except Exception:
+                pass
+        if not got["title"] and not got["desc"]:
+            got = _json_ld_meta(page)
+        if not got["title"] and not got["desc"]:
+            got = _douyin_meta(page)
+        if not got["title"]:
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+            if title_match:
+                got["title"] = _html_unescape(re.sub(r"\s+", " ", title_match.group(1)).strip())[:120]
+        if not got["title"] and not got["desc"]:
+            got = _douyin_share_page(url, final_url)
+        title = _clean_video_text(got.get("title"))
+        desc = _clean_video_text(got.get("desc"))
+        if not title and not desc:
+            extra = _inline_json_meta(page)
+            title = _clean_video_text(extra.get("title"))
+            desc = _clean_video_text(extra.get("desc"))
+            got["cover"] = got.get("cover") or extra.get("cover")
+        if not title and not desc:
+            meta["error"] = "页面只返回了平台通用文案（可能要登录或被限制）"
+            return meta
+        meta["title"] = str(title or "")[:120]
+        meta["desc"] = str(desc or "")[:150]
+        meta["cover_desc"] = _cover_desc_from_url(str(got.get("cover") or ""), final_url)
+        return meta
+    except Exception as exc:
+        meta["error"] = str(exc)[:60] or "网络错误"
+        return meta
+
+
+def _video_hint_for(prompt):
+    """宝宝这句话里带视频链接时，抓一下视频信息，返回要喂给模型的系统提示。"""
+    found = VIDEO_URL_RE.search(prompt or "")
+    if not found:
+        return ""
+    url = found.group(0).rstrip(".,;:!?)）】")
+    if _video_platform_name(url) == "视频":
+        return ""  # 不是认识的视频平台链接（普通网页链接）就不走视频逻辑
+    cache = st.session_state.get("_video_meta_cache")
+    if cache is None:
+        cache = {}
+        st.session_state["_video_meta_cache"] = cache
+    if url not in cache:
+        with st.spinner("（正在点开你发的视频，看看内容……）"):
+            cache[url] = fetch_video_meta(url)
+        while len(cache) > 8:
+            cache.pop(next(iter(cache)))
+    meta = cache.get(url) or {}
+    platform = meta.get("platform") or _video_platform_name(url)
+    _label = platform if platform.endswith("视频") else platform + "视频"
+    # 他发链接时很可能还带了一句话（“你看这个像不像我们上次去的”），这句话决定了你想让他怎么回应
+    _said = re.sub(r"\s+", " ", VIDEO_URL_RE.sub("", prompt or "")).strip(" ，,。.！!？?~～")
+    _said = _said[:60]
+    lines = [f"【宝宝刚刚分享给你一个{_label}，他已经看完了，想听你的反应】："]
+    if meta.get("title") or meta.get("desc"):
+        if meta.get("title"):
+            lines.append("标题：" + str(meta["title"])[:120])
+        if meta.get("desc"):
+            lines.append("简介：" + str(meta["desc"])[:150])
+        if meta.get("cover_desc"):
+            lines.append("封面画面：" + str(meta["cover_desc"]))
+        lines.append("你要像真的看完了一样自然地接话：先说你看到的画面里最戳你的点，再接着吐槽/心疼/撒娇都可以；"
+                     "禁止复述标题，禁止问“这是什么视频”，也不要一直说“我看到了”。")
+        if _said:
+            lines.append(f"他发链接时还配了一句话：“{_said}”，你要顺着这句话理解他想让你看的是什么、为什么发给你。")
+    else:
+        lines.append(f"这个链接抓不到内容（{meta.get('error') or '平台限制'}）。不要假装看过视频，"
+                     "用一句撒娇或好奇的话，让他讲讲视频里有什么、或者截两张图发给你。")
+        if _said:
+            lines.append(f"他配的话是：“{_said}”，顺着这句接。")
+    return "\n".join(lines)
+
+
 def run_chat():
     # ☁️ 上一次自动云备份成功 → 在这次刷新时弹出明确提示（st.rerun 会清掉当场弹出的 toast，所以延迟到这里）
     _cloud_toast = st.session_state.pop("cloud_backup_toast", None)
@@ -2838,7 +3233,15 @@ def run_chat():
                 if msg.get("event") and msg["event"] != _last_event_shown:
                     st.caption(f"🎬 剧情事件 · {msg['event']}")
                 _last_event_shown = msg.get("event")
-                
+
+                # 📎 你从输入框附带发给她的图片（和文字一起发的）
+                if msg.get("images"):
+                    try:
+                        for _img_b64 in list(msg["images"])[:3]:
+                            st.image(base64.b64decode(_img_b64), width=280)
+                    except Exception:
+                        st.caption("（这张图找不到了……）")
+
                 st.markdown(msg["content"])
                 # 📷 她发来的照片
                 if msg.get("photo"):
@@ -3015,6 +3418,91 @@ def run_chat():
         st.session_state.proactive_busy = False
         st.rerun() 
 
+def _image_bytes_to_b64(raw_bytes, max_side=900, quality=82):
+    """把上传的图片压成 JPEG base64：既控制请求体积，也避免超大图把请求拖超时。"""
+    img = Image.open(io.BytesIO(raw_bytes))
+    img.thumbnail((max_side, max_side))
+    if img.mode in ("RGBA", "P", "LA"):
+        img = img.convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def handle_image_input(text, files):
+    """📎 输入框里「图片 + 文字」一起发：她会结合你这句理解你发图想干嘛。"""
+    text = str(text or "").strip()
+    files = [f for f in list(files or []) if f is not None][:3]
+    if not files:
+        return
+    current_avatar = load_avatar()
+    current_user_avatar = load_user_avatar()
+    now_str = get_bj_time().strftime("%m-%d %H:%M")
+    st.session_state.last_interaction = time.time()
+    st.session_state.proactive_busy = False
+    st.session_state.event_check_pending = True
+    st.session_state.user_msg_count += 1
+
+    images_b64 = []
+    for uploaded in files:
+        try:
+            images_b64.append(_image_bytes_to_b64(uploaded.getvalue()))
+        except Exception:
+            pass
+    if not images_b64:
+        st.toast("⚠️ 这几张图片读不出来，换一张试试", icon="⚠️")
+        st.rerun()
+
+    user_content = text or "（发来一张图片，没说话）"
+    st.session_state.messages.append({"role": "user", "content": user_content,
+                                      "time": now_str, "images": images_b64})
+    save_memory(st.session_state.messages)
+
+    with st.chat_message("user", avatar=current_user_avatar):
+        st.caption(f"🕒 {now_str}")
+        for _img_b64 in images_b64:
+            st.image(base64.b64decode(_img_b64), width=280)
+        st.markdown(user_content)
+
+    with st.chat_message("assistant", avatar=current_avatar):
+        if client_vision is None:
+            chunks = ["（凑近看了看）唔……我这会儿看不清图，你直接讲给我听嘛……"]
+            st.markdown(chunks[0])
+        else:
+            with st.spinner("司徒静秋正在看图片..."):
+                try:
+                    if text:
+                        intro = ("你是司徒静秋，这是你男朋友（宝宝）发给你的图片。他发图的时候还配了一句话："
+                                 f"“{text[:120]}”。请先体会他这句话的意思（是想给你看、想带你去、问你意见、逗你笑……），"
+                                 "再用不超过30个字、以女友口吻回应，可以分成1到3个短句。")
+                    else:
+                        intro = ("你是司徒静秋，这是你男朋友（宝宝）发给你的图片，他没多说什么。"
+                                 "请用不超过20个字、以女友口吻简短回应这张图。")
+                    vision_content = [{"type": "text", "text": intro}]
+                    for _img_b64 in images_b64:
+                        vision_content.append({"type": "image_url",
+                                               "image_url": {"url": f"data:image/jpeg;base64,{_img_b64}"}})
+                    vision_res = client_vision.chat.completions.create(
+                        model="glm-4v-flash",
+                        messages=[{"role": "user", "content": vision_content}],
+                        temperature=1.0,
+                    )
+                    raw = (vision_res.choices[0].message.content or "").strip()
+                    chunks = [c.strip() for c in re.split(r'[|｜\n]', raw) if c.strip()] or [raw or "（歪头看你）嗯？"]
+                except Exception as exc:
+                    st.toast(f"⚠️ 看图失败：{str(exc)[:40]}", icon="⚠️")
+                    chunks = ["（凑近看了看）唔……这张图我有点看不清，你再讲给我听嘛……"]
+
+    for chunk in chunks:
+        audio_b64, _dur = generate_audio_base64(chunk, load_voice())
+        new_msg = {"role": "assistant", "content": chunk, "time": now_str}
+        if audio_b64:
+            new_msg["audio"] = audio_b64
+        st.session_state.messages.append(new_msg)
+    save_memory(st.session_state.messages)
+    st.rerun()
+
+
 def handle_chat_input(prompt):
     """处理一条用户消息（建消息、生成回复、落盘）。
     ⚠️ 由主脚本直接调用，绝对不要塞进 run_every 的 fragment：
@@ -3149,6 +3637,11 @@ def handle_chat_input(prompt):
                             "并且必须写一个过渡动作（推门出来、走回床边、躺下），不许直接瞬移到他怀里。"
                         )})
 
+                    # 🎬 宝宝发了视频链接 → 抓标题/简介/封面，让她像真的看完一样接话
+                    _video_hint = _video_hint_for(prompt)
+                    if _video_hint:
+                        context_messages.append({"role": "system", "content": _video_hint})
+
                     # 🌟 生成回复；若发现复读/重问，会自动带纠正指令重生成一次
                     full_response = _reply_with_guard(context_messages, message_placeholder)
 
@@ -3269,6 +3762,30 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
-_chat_prompt = st.chat_input("给 司徒静秋 发消息…（/撤回 撤回上一条 · /发照片 让她拍张照）")
-if _chat_prompt:
-    handle_chat_input(_chat_prompt)
+_CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…（点 📎 可附图片一起发 · 粘贴视频链接也行 · /撤回 · /发照片）"
+try:
+    _chat_accepts_file = "accept_file" in inspect.signature(st.chat_input).parameters
+except Exception:
+    _chat_accepts_file = False
+if _chat_accepts_file:
+    try:
+        _chat_input_value = st.chat_input(_CHAT_INPUT_PLACEHOLDER, accept_file="multiple",
+                                          file_type=["png", "jpg", "jpeg", "webp"], max_upload_size=20)
+    except TypeError:
+        # 老一点的 Streamlit 没有 max_upload_size 参数
+        _chat_input_value = st.chat_input(_CHAT_INPUT_PLACEHOLDER, accept_file="multiple",
+                                          file_type=["png", "jpg", "jpeg", "webp"])
+else:
+    _chat_input_value = st.chat_input(_CHAT_INPUT_PLACEHOLDER)
+
+_chat_text, _chat_files = "", []
+if isinstance(_chat_input_value, str):
+    _chat_text = _chat_input_value.strip()
+elif _chat_input_value is not None:
+    _chat_text = str(getattr(_chat_input_value, "text", "") or "").strip()
+    _chat_files = [f for f in list(getattr(_chat_input_value, "files", None) or []) if f is not None]
+
+if _chat_files:
+    handle_image_input(_chat_text, _chat_files)
+elif _chat_text:
+    handle_chat_input(_chat_text)
