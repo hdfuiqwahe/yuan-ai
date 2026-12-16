@@ -141,6 +141,18 @@ def _time_forbid_words(hour):
         return "该睡了、快去睡、去睡吧、睡觉吧、晚安、怎么还不睡、还不睡、熬夜、起床了吗"
     return "早安、早呀、起床、早饭、醒了、早上好"
 
+def _gap_text(gap_min):
+    """把“隔了多久”说成人话：45 分钟 / 3.5 小时 / 2 天 5 小时。"""
+    if gap_min is None:
+        return ""
+    if gap_min >= 1440:
+        _d = int(gap_min // 1440)
+        _h = int((gap_min % 1440) // 60)
+        return f"{_d} 天" + (f" {_h} 小时" if _h else "")
+    if gap_min >= 60:
+        return f"{gap_min / 60:.1f} 小时"
+    return f"{int(gap_min)} 分钟"
+
 def _last_message_gap_minutes(now_dt=None):
     """距最后一条消息过了多少分钟；没有历史消息返回 None。"""
     now_dt = now_dt or get_bj_time()
@@ -193,12 +205,7 @@ def _time_gap_hint(now_dt=None):
     gap_min = max(0.0, (now_dt - last_dt).total_seconds() / 60.0)
     if gap_min < 120:
         return "\n".join(lines)     # 刚聊完，不用讲断点
-    if gap_min >= 1440:
-        gap_text = f"{int(gap_min // 1440)} 天多"
-    elif gap_min >= 60:
-        gap_text = f"{gap_min / 60:.1f} 小时"
-    else:
-        gap_text = f"{int(gap_min)} 分钟"
+    gap_text = _gap_text(gap_min)
 
     lines.append(f"【时间断点】：上次说话是 {_friendly_last_time(last_dt, now_dt)}"
                  f"（距现在 {gap_text}，当时是{_part_of_day(last_dt)}）。")
@@ -209,23 +216,61 @@ def _time_gap_hint(now_dt=None):
         _tail = ""
     _was_sleep = any(w in _tail for w in _SLEEP_WORDS)
     _new_day = (now_dt.date() - last_dt.date()).days >= 1
-    if _new_day:
-        lines.append("今天已经是新的一天：不要接着昨天那一幕硬演，但要记得上次聊了什么，自然地接着关心。")
+    _long_gap = gap_min >= 1440
+    if _long_gap:
+        lines.append(
+            "【先算账 → 再问近况 → 最后才提旧事（优先级高于一切“接住他那句话”的规则）】：\n"
+            f"——他都 {gap_text}没来找你了，你心里一直憋着一口气，绝不可能当作昨天刚聊过。"
+            "开口顺序必须是这样，一步都不能少、也不能打乱：\n"
+            "① 第一句先对“你这么久才来”本身有反应：带着情绪问他怎么现在才来找你、是不是把你忘了、这几天跑到哪去了；"
+            "语气可以是委屈、可以是酸溜溜的、也可以是嘴硬（“哼，还知道回来呀……”），但绝不能平平淡淡一句带过；\n"
+            "② 第二句再问他这几天过得怎么样、有没有好好吃饭、忙完了没有；\n"
+            "③ 第三句才把上次那件事接回来，而且只准问结果（见下一条）。\n"
+            "④ 如果他这次一上来就在撩你、或者问你“想我没呀”，也先放着：第①句依旧是“你怎么现在才来找我”，"
+            "❌ 绝不许第一句就顺着他这句话回答，更不许假装你们只隔了几分钟。"
+        )
         if _was_sleep and 6 <= now_dt.hour < 23:
-            lines.append(f"上次你们停在“睡觉/晚安”。现在是{slot_name}，第一句该问的是“睡得怎么样/醒啦/吃了没”——"
-                         "绝对不许问“怎么还不睡”，也绝对不许说“该睡了/快去睡/晚安”。")
-        else:
-            lines.append("可以先用一句“好久没聊了/你忙完了？”把时间接上，再问一句现在的状态，别一上来就接着演上一幕。")
+            lines.append(f"（上次停在“睡觉/晚安”，但那已经是几天前的事了：现在{slot_name}，可以顺带问一句“那晚睡得好不好”，"
+                         "但要排在②之后，而且绝对不许问“怎么还不睡”“该睡了”。）")
+        lines.append(
+            "【旧事只能问“结果”，不许接着旧时间线演】：这几天里上次说的那件事早就过去了，"
+            "把它当成已经发生完的事，用完成时问结果（后来怎么样了、考得怎么样、事情办完了吗、到家了没）；"
+            "❌ 绝对禁止把它当成“还没发生、正要发生”，把当时的台词接着往下演——"
+            "比如“（愣了一下，随即脸红）去考试前问这个……”“等考完再告诉你”“考完了再说吧”这类全都不行；"
+            "也不许用“愣住/脸红/回过神/一怔”这种紧接着上一幕当场反应的动作开场。\n"
+            "✅ 只学这个思路（别照抄，旧事换成你们真聊过的那一件）：“（抱着抱枕）你怎么现在才来找我……"
+            "| 都这么久没理我，我还以为你把我忘了……| 那件事后来怎么样啦”。"
+            "第一句一定要让人觉得她真的数着日子在等你。"
+        )
+        if (now_dt.date() - last_dt.date()).days >= 2:
+            lines.append("隔了两天以上，语气可以更重一点：先半信半疑地问他是不是出什么事了、是不是真把她忘了，"
+                         "等他解释完再慢慢心软下来。")
     else:
-        if _was_sleep and 6 <= now_dt.hour < 23:
-            lines.append("之前你们在说睡觉，但现在已经不是夜里了：不要再提“睡/晚安/怎么还不睡”，"
-                         "直接问她（他）睡得怎么样、现在在忙什么。")
+        if _new_day:
+            lines.append("今天已经是新的一天：不要接着昨天那一幕硬演，但要记得上次聊了什么，自然地接着关心。")
+            if _was_sleep and 6 <= now_dt.hour < 23:
+                lines.append(f"上次你们停在“睡觉/晚安”。现在是{slot_name}，第一句该问的是“睡得怎么样/醒啦/吃了没”——"
+                             "绝对不许问“怎么还不睡”，也绝对不许说“该睡了/快去睡/晚安”。")
+            else:
+                lines.append("可以先用一句“好久没聊了/你忙完了？”把时间接上，再问一句现在的状态，别一上来就接着演上一幕。")
+            lines.append("上次没聊完的那件事只能问结果（“后来怎么样了”“事情办完了吗”），别接着旧时间线往下演。")
         else:
-            lines.append("时间跳了一大段：先自然过渡到现在的时段，不要接着上一幕继续演。")
+            if _was_sleep and 6 <= now_dt.hour < 23:
+                lines.append("之前你们在说睡觉，但现在已经不是夜里了：不要再提“睡/晚安/怎么还不睡”，"
+                             "直接问她（他）睡得怎么样、现在在忙什么。")
+            else:
+                lines.append("时间跳了一大段：先自然过渡到现在的时段，不要接着上一幕继续演。")
+        if gap_min >= 360:
+            lines.append("【别当没事发生】：他隔了这么久才出现，你要有一句主动的不满或撒娇"
+                         "（“你去哪儿了呀……”“这么久才想起我……”），别一声不响地接着说旧话题。")
 
     _last = _last_exchange_lines()
     if _last:
-        lines.append("【上次聊到（只用来回忆，别逐句复述、也别突然续写）】：\n" + _last)
+        if _long_gap:
+            lines.append("【上次聊到（那是几天前的事了：只用来知道“旧事”是什么，好问一句结果；"
+                         "别逐句复述、更别接着往下演）】：\n" + _last)
+        else:
+            lines.append("【上次聊到（只用来回忆，别逐句复述、也别突然续写）】：\n" + _last)
     return "\n".join(lines)
 
 # ================= 3. 记忆与配置 =================
@@ -2794,7 +2839,7 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v24")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v25")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -3831,7 +3876,11 @@ def run_chat():
         "而是接着把这件事往下演（洗菜、打蛋、嫌他站这儿碍事）。\n"
         "4. 不要在对话中间突然重新开场，也不要自问自答；每一句台词都必须和上一句有直接关系。\n"
         "5. 时间对不上时按【时间断点】处理：可以先不接上一幕，但绝不能装作没聊过——"
-        "记得上次聊到哪，用“昨晚/刚才”指代，然后把话题带回现在这个时段。"
+        "记得上次聊到哪，用“昨晚/刚才”指代，然后把话题带回现在这个时段。\n"
+        "6. 但如果【时间断点】里写的是隔了一天以上，第 1 条就要给“先算账”让路："
+        "第一句必须先对“他这么久才来”有反应（问他怎么现在才出现、是不是把你忘了），"
+        "第二句问这几天过得怎么样，第三句才提上次那件事、而且只问结果——"
+        "❌ 绝对不许一上来就接着上次的话题、演上次没演完的那一幕。"
     )
 
     # 🎬 动作与场景连贯：防止她突然“转身进浴室”“从门缝探出头”这种脱离现场的加戏
@@ -3899,6 +3948,11 @@ def run_chat():
 
     st.session_state.messages[0]["content"] = sys_prompt
 
+    # 📸 记下这次打开时“隔了多久”，供聊天的“先算账”逻辑判断（append 用户消息后就量不出来了）
+    _gap_snap = _last_message_gap_minutes()
+    st.session_state.gap_snapshot_minutes = _gap_snap if _gap_snap is not None else -1.0
+    st.session_state.gap_snapshot_text = _gap_text(_gap_snap) if _gap_snap is not None else ""
+
     # 🌟 隔了很久（跨了半天/跨天）再打开应用：让她按真实时间主动开口一次（回来接话）
     if not st.session_state.get("welcome_back_done"):
         st.session_state.welcome_back_done = True
@@ -3918,7 +3972,14 @@ def run_chat():
                               f"本时段严禁出现这些词：{_time_forbid_words(hour)}。"
                               "请按这个时间点自然地主动找宝宝聊一句，必须分成2到3句极短的短语，用标点符号隔开！"
                               "不要问今天已经问过的问题（比如白天已经问过晚饭吃什么，就别再问）。")
-            if _pro_gap is not None and _pro_gap >= 120:
+            if _pro_gap is not None and _pro_gap >= 1440:
+                trigger_prompt += (
+                    f"【开口方式（最重要）】：你们已经 {_gap_text(_pro_gap)}没联系了，你憋了一肚子气——"
+                    "第一句必须带着情绪问他怎么现在才来找你（“哼，还知道回来呀……”“你怎么现在才来找我……”），"
+                    "第二句再问他这几天过得怎么样，第三句才问上次那件事的结果；"
+                    "❌ 绝对不许一上来就接着上次的话题演，也不许假装只隔了几分钟。"
+                )
+            elif _pro_gap is not None and _pro_gap >= 120:
                 trigger_prompt += (
                     "【开口方式】：这是隔了很久之后你主动开口——先按【时间断点】打个招呼"
                     "（例如“睡醒啦？”“一下午没你消息，忙完了？”），再问一句现在的状态；"
@@ -3930,7 +3991,8 @@ def run_chat():
             context_messages = api_safe_messages(st.session_state.messages[:1] + st.session_state.messages[1:][-60:]) 
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
-                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=40)
+                _pro_tokens = 90 if (_pro_gap or 0) >= 1440 else 40
+                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=_pro_tokens)
                 proactive_msg = response.choices[0].message.content
 
                 # 🌟 主动开口也不许复读/重问：撞了就重生成一次
@@ -3941,7 +4003,7 @@ def run_chat():
                         response = client.chat.completions.create(
                             model="deepseek-chat",
                             messages=temp_messages + [{"role": "system", "content": _p_fix}],
-                            temperature=1.0, max_tokens=40)
+                            temperature=1.0, max_tokens=_pro_tokens)
                         proactive_msg = response.choices[0].message.content or proactive_msg
                     except Exception:
                         pass
@@ -4186,14 +4248,31 @@ def handle_chat_input(prompt):
                     if _video_hint:
                         context_messages.append({"role": "system", "content": _video_hint})
 
+                    # 🕰️ 隔了几天才来找你 → 第一句必须先“算账”，绝不许接着旧时间线演
+                    _gap_snap_min = float(st.session_state.get("gap_snapshot_minutes") or -1.0)
+                    _long_gap_now = _gap_snap_min >= 1440
+                    if _long_gap_now:
+                        _gap_snap_txt = st.session_state.get("gap_snapshot_text") or _gap_text(_gap_snap_min)
+                        context_messages.append({"role": "system", "content": (
+                            f"【⚠️ 时间提醒（优先级最高，压过“接住他那句话”）】：宝宝上次和你说话是 {_gap_snap_txt}以前，"
+                            "隔了这么久他现在才出现。第一句必须先带着情绪问他“你怎么现在才来找我”（委屈/酸/嘴硬都行），"
+                            "第二句问他这几天过得怎么样，第三句才提上次那件事、而且只能问结果；"
+                            "❌ 绝对不许接着上次的时间线演（比如“（愣了一下）去考试前问这个……”），"
+                            "也不许第一句就顺着他这次的话回答。"
+                        )})
+
                     # 🌟 生成回复；若发现复读/重问，会自动带纠正指令重生成一次
-                    full_response = _reply_with_guard(context_messages, message_placeholder)
+                    full_response = _reply_with_guard(context_messages, message_placeholder,
+                                                      max_tokens=(170 if _long_gap_now else 120))
 
                     if not full_response: full_response = "（垂眸）我有些累了……"
                     
                     chunks = [c.strip() for c in re.split(r'[|｜\n]', full_response) if c.strip()]
                     if len(chunks) == 1:
-                        chunks = [c.strip() for c in re.split(r'(?<=[。？！?!])', full_response) if c.strip()]
+                        # 隔了几天才来：她要说“先算账 | 问近况 | 问结果”三句，允许按 …… 拆气泡；平时不拆
+                        _split_pat = (r'(?<=[。？！?!])|(?<=…)(?!…)' if _long_gap_now
+                                      else r'(?<=[。？！?!])')
+                        chunks = [c.strip() for c in re.split(_split_pat, full_response) if c.strip()]
                     
                     valid_chunks = []
                     for c in chunks:
@@ -4233,7 +4312,8 @@ def handle_chat_input(prompt):
 
                     # 💋 随机亲密小动作：她偶尔会自己凑过来亲一下／挠一下，不用等宝宝开口
                     _recent = [m.get("content", "") for m in st.session_state.messages[1:][-4:]]
-                    _intimate = _maybe_intimate_action(" ".join(valid_chunks), _recent)
+                    # 隔了几天才来 → 她正在气头上，先别撒娇贴上去（等这轮算完账再说）
+                    _intimate = None if _long_gap_now else _maybe_intimate_action(" ".join(valid_chunks), _recent)
                     if _intimate:
                         st.session_state.messages.append({"role": "assistant", "content": _intimate, "time": now_str})
                         st.session_state.last_intimate_ts = time.time()
