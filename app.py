@@ -25,25 +25,34 @@ except ImportError:
 
 import asyncio
 
-try:
-    import nest_asyncio
-    nest_asyncio.apply()
-except ImportError:
-    nest_asyncio = None
-
 # ================= 1. 读取 API 与 云备份配置 =================
-RAW_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
+# 🔌 LLM 后端可切换：任何「OpenAI 兼容」的服务都能接（DeepSeek / 硅基流动 / 阿里百炼 / 智谱 /
+#    月之暗面 / 本地 Ollama、LM Studio…）。不设 LLM_* 变量时，仍然走默认的 DeepSeek，行为不变。
+LLM_PROVIDER_NAME = os.getenv("LLM_PROVIDER_NAME", "DeepSeek").strip() or "DeepSeek"
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com").strip() or "https://api.deepseek.com"
+LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip() or "deepseek-chat"
+
+def _get_secret(name):
+    """读取 Streamlit Secrets（本地 .streamlit/secrets.toml 或云端 Secrets 都支持）。"""
+    try:
+        return str(st.secrets.get(name, "") or "").strip()
+    except Exception:
+        return ""
+
+RAW_API_KEY = (os.getenv("LLM_API_KEY", "") or os.getenv("DEEPSEEK_API_KEY", "")
+               or _get_secret("LLM_API_KEY") or _get_secret("DEEPSEEK_API_KEY"))
 API_KEY = RAW_API_KEY.encode("ascii", "ignore").decode("ascii") if RAW_API_KEY else ""
 
-ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GITHUB_REPO = os.getenv("GITHUB_REPO", "")
+ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "") or _get_secret("ZHIPU_API_KEY")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "") or _get_secret("GITHUB_TOKEN")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "") or _get_secret("GITHUB_REPO")
 
 if not API_KEY:
-    st.error("⚠️ 找不到 DeepSeek API Key，请检查云平台的 Secrets 设置。")
+    st.error(f"⚠️ 找不到 **{LLM_PROVIDER_NAME}** 的 API Key。"
+             "请设置 `LLM_API_KEY`（或 `DEEPSEEK_API_KEY`），检查云平台的 Secrets 设置。")
     st.stop()
 
-client = OpenAI(api_key=API_KEY, base_url="https://api.deepseek.com")
+client = OpenAI(api_key=API_KEY, base_url=LLM_BASE_URL)
 client_vision = OpenAI(api_key=ZHIPU_API_KEY, base_url="https://open.bigmodel.cn/api/paas/v4/") if ZHIPU_API_KEY else None
 
 # ================= 2. 核心时间函数 =================
@@ -309,7 +318,7 @@ MEMORY_AUDIT_FILE = "memory_audit.json"  # 最近一次「记忆校准」的报�
 MEMORY_AUDIT_MAX_ADD = 3                 # 每次校准最多补 3 条新记忆，防止一次灌太多
 MEMORY_AUDIT_MAX_CHARS = 7000            # 喂给模型的聊天摘要最多这么多字（取最近的）
 
-# 🌟 她发照片：先让 DeepSeek 想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
+# 🌟 她发照片：先让大模型想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
 PHOTO_MAX_SIDE = 720                    # 存进聊天记录前压到这个边长，防止记忆文件爆掉
 PHOTO_JPEG_QUALITY = 80
@@ -1099,7 +1108,7 @@ def compress_memory_if_needed(profile, force=False):
     )
     try:
         res = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LLM_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3, max_tokens=400
         )
@@ -1262,7 +1271,7 @@ def audit_memory_with_chat(force=False):
     )
     try:
         res = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LLM_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2, max_tokens=900
         )
@@ -1603,7 +1612,7 @@ def _repeat_issue(text):
 def _stream_reply(context_messages, placeholder, max_tokens=120):
     full = ""
     response = client.chat.completions.create(
-        model="deepseek-chat", messages=context_messages,
+        model=LLM_MODEL, messages=context_messages,
         temperature=1.0, stream=True, max_tokens=max_tokens)
     for chunk in response:
         delta = chunk.choices[0].delta.content
@@ -1696,7 +1705,7 @@ def _diary_context_snippets():
 
 def _gen_diary_once(prompt):
     res = client.chat.completions.create(
-        model="deepseek-chat",
+        model=LLM_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=1.0,
         max_tokens=800
@@ -1937,7 +1946,7 @@ def _ask_event_script(direction_block, tier, milestone=False):
             "【输出示例】\n【标题】舍不得你睡\n【台词】（拉住你的衣角）……| 再陪我一会儿……| 就一小会儿……"
         )
         res = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LLM_MODEL,
             messages=[{"role": "system", "content": sys_prompt},
                       {"role": "user", "content": prompt}],
             temperature=1.0,
@@ -2277,7 +2286,7 @@ def _photo_recent_context(n=12):
     return "\n".join(lines)
 
 def _photo_scene_prompt(hint=""):
-    """让 DeepSeek 根据“现在几点 + 刚才聊了什么”写一句照片画面描述。"""
+    """让大模型根据“现在几点 + 刚才聊了什么”写一句照片画面描述。"""
     now = get_bj_time()
     slot_name, _ = get_time_slot(now.hour)
     context = _photo_recent_context()
@@ -2290,7 +2299,7 @@ def _photo_scene_prompt(hint=""):
            "不要引号，不要解释，不要出现“照片”两个字，不用写机位。")
     try:
         r = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LLM_MODEL,
             messages=[{"role": "user", "content": ask}],
             temperature=1.0, max_tokens=80)
         scene = (r.choices[0].message.content or "").strip()
@@ -2680,8 +2689,6 @@ def startup_issues():
     issues = []
     if edge_tts is None:
         issues.append("缺少依赖 **edge-tts** → 语音功能已停用，文字聊天照常。修复：requirements.txt 里加一行 `edge-tts`。")
-    if nest_asyncio is None:
-        issues.append("缺少依赖 **nest-asyncio** → 语音合成可能报错。修复：requirements.txt 里加一行 `nest-asyncio`。")
     if client_vision is None:
         issues.append("未配置 **ZHIPU_API_KEY** → “发照片给她看 / 她发照片给你”已停用，其余功能正常。")
     if bool(GITHUB_TOKEN) != bool(GITHUB_REPO):
@@ -2715,13 +2722,18 @@ st.markdown("""
     [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stBottom"] {
         background: transparent !important;
     }
-    /* 气泡：去掉 backdrop-filter（手机 GPU 上的模糊层叠加，容易整条渲染发虚/变淡），改成不透明白底 */
+    /* ===== 微信式一左一右对话：她在左（白气泡），你在右（绿气泡） =====
+       整行透明，把「内容区」做成气泡，头像留在气泡外面（不用 backdrop-filter，手机也不发虚） */
     [data-testid="stChatMessage"] {
-        background-color: #ffffff !important;
-        border: 1px solid rgba(255, 255, 255, 0.95) !important;
-        border-radius: 16px !important;
-        box-shadow: 0 2px 8px rgba(110, 85, 170, 0.10) !important;
-        margin-bottom: 10px !important;
+        background-color: transparent !important;
+        border: none !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        padding: 2px 4px !important;
+        margin-bottom: 4px !important;
+        gap: 10px !important;
+        align-items: flex-start !important;
+        width: 100% !important;
         opacity: 1 !important;
         filter: none !important;
         -webkit-filter: none !important;
@@ -2729,6 +2741,87 @@ st.markdown("""
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
         color: #33333d !important;
+    }
+    /* 头像：微信式圆角方块 */
+    [data-testid="stChatMessage"] img[data-testid="stChatMessageAvatarImage"] {
+        width: 40px !important;
+        height: 40px !important;
+        border-radius: 8px !important;
+        object-fit: cover !important;
+        box-shadow: 0 1px 3px rgba(90, 70, 140, 0.18) !important;
+    }
+    /* 头像：emoji（未上传照片时）和默认图标头像也统一成微信式 40px 圆角方块 */
+    [data-testid="stChatMessage"] > div:first-child[aria-hidden="true"] {
+        width: 40px !important;
+        height: 40px !important;
+        font-size: 22px !important;
+        line-height: 1 !important;
+        border-radius: 8px !important;
+        flex-shrink: 0 !important;
+        box-shadow: 0 1px 3px rgba(90, 70, 140, 0.18) !important;
+    }
+    [data-testid="stChatMessageAvatarUser"],
+    [data-testid="stChatMessageAvatarAssistant"] {
+        width: 40px !important;
+        height: 40px !important;
+        border-radius: 8px !important;
+    }
+    /* 气泡本体：内容区自适应宽度，最多占 74%，不再整行铺满 */
+    [data-testid="stChatMessage"] [data-testid="stChatMessageContent"] {
+        flex: 0 1 auto !important;
+        width: fit-content !important;
+        max-width: 74% !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        padding: 9px 13px !important;
+        border-radius: 10px !important;
+        position: relative !important;
+        background-color: #ffffff !important;
+        border: 1px solid rgba(120, 100, 170, 0.14) !important;
+        box-shadow: 0 1px 2px rgba(80, 60, 130, 0.07) !important;
+        text-align: left !important;
+        overflow-wrap: anywhere !important;
+        word-break: break-word !important;
+    }
+    /* 气泡里的大图不要撑破气泡：手机上跟着气泡一起缩小 */
+    [data-testid="stChatMessage"] [data-testid="stChatMessageContent"] img {
+        max-width: 100% !important;
+        height: auto !important;
+    }
+    /* 她的气泡（左）：小尖角指向左边头像 */
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from assistant"]) [data-testid="stChatMessageContent"]::before {
+        content: "" !important;
+        position: absolute !important;
+        left: -6px !important;
+        top: 13px !important;
+        width: 0 !important;
+        height: 0 !important;
+        border: 6px solid transparent !important;
+        border-right-color: #ffffff !important;
+        border-left-width: 0 !important;
+    }
+    /* 宝宝的消息（右）：整行倒过来 → 头像在右、气泡靠右 */
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) {
+        flex-direction: row-reverse !important;
+    }
+    /* 宝宝的气泡：微信绿 */
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) [data-testid="stChatMessageContent"] {
+        background-color: #95ec69 !important;
+        border-color: #86d95e !important;
+        box-shadow: 0 1px 2px rgba(60, 110, 30, 0.10) !important;
+    }
+    /* 宝宝气泡的尖角指向右侧头像 */
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) [data-testid="stChatMessageContent"]::before {
+        content: "" !important;
+        position: absolute !important;
+        right: -6px !important;
+        left: auto !important;
+        top: 13px !important;
+        width: 0 !important;
+        height: 0 !important;
+        border: 6px solid transparent !important;
+        border-left-color: #95ec69 !important;
+        border-right-width: 0 !important;
     }
     /* 彻底清掉任何"半透明叠加"：聊天区所有元素强制不透明（手机/浏览器把祖先层叠成半透明时，文字会整体发灰） */
     [data-testid="stAppViewContainer"] *,
@@ -2750,6 +2843,23 @@ st.markdown("""
     [data-testid="stChatMessage"] div[data-testid="stMarkdownContainer"] {
         color: #33333d !important;
         opacity: 1 !important;
+    }
+    /* 宝宝绿气泡里的字调成深墨绿，像微信一样对比更清楚 */
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) p,
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) li,
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) span,
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) div[data-testid="stMarkdownContainer"] {
+        color: #1b2b12 !important;
+    }
+    /* 她气泡里的时间小字用温和的灰紫色 */
+    [data-testid="stChatMessage"] [data-testid="stCaptionContainer"],
+    [data-testid="stChatMessage"] [data-testid="stCaptionContainer"] p {
+        color: #8a7fa8 !important;
+        opacity: 1 !important;
+    }
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) [data-testid="stCaptionContainer"],
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageContent"][aria-label="Chat message from user"]) [data-testid="stCaptionContainer"] p {
+        color: rgba(27, 43, 18, 0.55) !important;
     }
     [data-testid="stChatInput"] {
         background-color: #ffffff !important;
@@ -2840,7 +2950,8 @@ st.title("📖 专属恋人 司徒静秋")
 
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v26")
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v27"
+           f"  |  🧠 {LLM_MODEL}")
 
 aff = st.session_state.affection
 if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
@@ -3838,7 +3949,7 @@ def run_chat():
                     global_idx = len(st.session_state.messages) - len(display_msgs) + idx
                     if global_idx > latest_idx - 3:
                         audio_html = f"""
-                        <div style="background-color: #95ec69; padding: 5px 10px; border-radius: 20px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
+                        <div style="background-color: #f3eefc; border: 1px solid #e4daf5; padding: 5px 10px; border-radius: 16px; width: fit-content; max-width: 80%; display: flex; align-items: center; margin-top: 5px;">
                             <span style="font-size: 16px; margin-right: 8px;">🔊</span>
                             <audio controls preload="none" src="data:audio/mp3;base64,{msg["audio"]}" style="height: 30px; outline: none;" volume="0.6"></audio>
                         </div>
@@ -4005,7 +4116,7 @@ def run_chat():
             temp_messages = context_messages + [{"role": "user", "content": trigger_prompt}]
             try:
                 _pro_tokens = 90 if (_pro_gap or 0) >= 1440 else 40
-                response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=1.0, max_tokens=_pro_tokens)
+                response = client.chat.completions.create(model=LLM_MODEL, messages=temp_messages, temperature=1.0, max_tokens=_pro_tokens)
                 proactive_msg = response.choices[0].message.content
 
                 # 🌟 主动开口也不许复读/重问：撞了就重生成一次
@@ -4014,7 +4125,7 @@ def run_chat():
                     try:
                         _p_fix = f"【纠正指令】{_p_issue}。换个具体动作或新话题，绝对不许重复，也不许再问一遍。"
                         response = client.chat.completions.create(
-                            model="deepseek-chat",
+                            model=LLM_MODEL,
                             messages=temp_messages + [{"role": "system", "content": _p_fix}],
                             temperature=1.0, max_tokens=_pro_tokens)
                         proactive_msg = response.choices[0].message.content or proactive_msg
@@ -4400,7 +4511,7 @@ def handle_chat_input(prompt):
                         拿不准就输出 SCENE: {"scene":"","done":[]}
                         """
                         temp_messages = recent_context + [{"role": "user", "content": learn_prompt}]
-                        learn_response = client.chat.completions.create(model="deepseek-chat", messages=temp_messages, temperature=0.7, max_tokens=140)
+                        learn_response = client.chat.completions.create(model=LLM_MODEL, messages=temp_messages, temperature=0.7, max_tokens=140)
                         _learn_raw = learn_response.choices[0].message.content
                         new_memory, _scene_data = _parse_learn_output(_learn_raw)
                         if _scene_data is not None:
