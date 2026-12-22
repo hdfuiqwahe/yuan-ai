@@ -896,6 +896,22 @@ def auto_cloud_backup(messages, silent=False):
         
         res = requests.get(url, headers=headers)
         sha = res.json().get("sha") if res.status_code == 200 else None
+
+        # 🛡️ 防止“云端容器重启后本地回到默认空状态”把 GitHub 上完好的备份覆盖掉：
+        # 本地没有人设里的长期记忆、而远端有（或远端聊天明显更多）时，拒绝这次覆盖。
+        if res.status_code == 200:
+            try:
+                _remote = json.loads(base64.b64decode((res.json() or {}).get("content") or "").decode("utf-8"))
+                _local_mem = "【长期记忆】" in (load_profile() or "")
+                _remote_mem = "【长期记忆】" in (_remote.get("profile") or "")
+                _local_n = len(load_memory())
+                _remote_n = len(_remote.get("chat") or [])
+                if not _local_mem and (_remote_mem or _remote_n >= _local_n + 20):
+                    if not silent:
+                        st.warning("☁️ 检测到云端备份比本地完整，已取消这次覆盖备份（避免把记忆清空）")
+                    return False
+            except Exception:
+                pass
         
         data = {
             "message": f"Auto backup: {get_bj_time().strftime('%Y-%m-%d %H:%M:%S')}",
@@ -913,6 +929,35 @@ def auto_cloud_backup(messages, silent=False):
     except Exception as e:
         if not silent: st.error(f"❌ 备份出错：{e}")
         return False
+
+def auto_restore_from_cloud():
+    """☁️ 云端休眠/重启后本地文件可能回到默认值：启动时若本地是空的，自动从 GitHub 备份恢复。
+    只在本地“没有长期记忆且聊天很少”时触发，不会覆盖正常使用中的新数据。"""
+    if not (GITHUB_TOKEN and GITHUB_REPO): return False
+    try:
+        _local_profile = load_profile() or ""
+        _local_chat = load_memory()
+        if "【长期记忆】" in _local_profile or len(_local_chat) > 20:
+            return False
+        url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/auto_backup.json"
+        headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+        res = requests.get(url, headers=headers, timeout=20)
+        if res.status_code != 200:
+            return False
+        remote = json.loads(base64.b64decode((res.json() or {}).get("content") or "").decode("utf-8"))
+        if not isinstance(remote, dict):
+            return False
+        _remote_profile = str(remote.get("profile") or "")
+        _remote_chat = remote.get("chat") if isinstance(remote.get("chat"), list) else []
+        if "【长期记忆】" not in _remote_profile and len(_remote_chat) <= len(_local_chat):
+            return False
+        ok, _msg = apply_full_backup(remote)
+        if ok:
+            st.session_state["cloud_auto_restored"] = True
+            return True
+    except Exception:
+        return False
+    return False
 
 # ☁️ 记忆自动云备份：每更新 MEMORY_CLOUD_EVERY 条长期记忆，就整包备份一次
 def load_memory_cloud_count():
@@ -2916,6 +2961,14 @@ if "last_event" not in st.session_state:
 
 disable_auto = st.session_state.disable_auto
 
+# ☁️ 云端容器重启后本地文件会回到默认值：每个新会话只在本地为空时检查一次 GitHub 最新备份
+if "cloud_auto_restore_checked" not in st.session_state:
+    st.session_state.cloud_auto_restore_checked = True
+    try:
+        auto_restore_from_cloud()
+    except Exception:
+        pass
+
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "system", "content": load_profile()}] + load_memory()
     if len(st.session_state.messages) == 1: 
@@ -2948,9 +3001,12 @@ if "asked_rebuilt" not in st.session_state:
 
 st.title("📖 专属恋人 司徒静秋")
 
+if st.session_state.pop("cloud_auto_restored", False):
+    st.success("☁️ 云端存档已自动恢复：长期记忆、聊天记录、好感度都从 GitHub 备份找回来了。")
+
 current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
 current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v27"
+st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v28"
            f"  |  🧠 {LLM_MODEL}")
 
 aff = st.session_state.affection
