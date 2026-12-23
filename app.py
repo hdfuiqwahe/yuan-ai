@@ -886,7 +886,7 @@ def apply_full_backup(data):
     if isinstance(data.get("diary"), str) and data["diary"].strip(): restored.append("日记")
     return True, "已恢复：" + "、".join(restored)
 
-def auto_cloud_backup(messages, silent=False):
+def auto_cloud_backup(messages, silent=False, force=False):
     if not GITHUB_TOKEN or not GITHUB_REPO: return False
     try:
         backup_data = json.dumps(build_full_backup(messages), ensure_ascii=False)
@@ -899,7 +899,7 @@ def auto_cloud_backup(messages, silent=False):
 
         # 🛡️ 防止“云端容器重启后本地回到默认空状态”把 GitHub 上完好的备份覆盖掉：
         # 本地没有人设里的长期记忆、而远端有（或远端聊天明显更多）时，拒绝这次覆盖。
-        if res.status_code == 200:
+        if res.status_code == 200 and not force:
             try:
                 _remote = json.loads(base64.b64decode((res.json() or {}).get("content") or "").decode("utf-8"))
                 _local_mem = "【长期记忆】" in (load_profile() or "")
@@ -2911,6 +2911,133 @@ st.markdown("""
         border: 2px solid #e0c3fc !important;
         border-radius: 20px !important;
     }
+    /* ===== v29 简化版：去掉右侧滚动条，页面更干净 ===== */
+    html, body, .stApp, [data-testid="stAppViewContainer"], #stMain, section.main {
+        scrollbar-width: none !important;
+        -ms-overflow-style: none !important;
+    }
+    *::-webkit-scrollbar,
+    html::-webkit-scrollbar,
+    body::-webkit-scrollbar,
+    .stApp::-webkit-scrollbar,
+    [data-testid="stAppViewContainer"]::-webkit-scrollbar,
+    #stMain::-webkit-scrollbar {
+        width: 0 !important;
+        height: 0 !important;
+        display: none !important;
+        background: transparent !important;
+    }
+    [data-testid="stHeader"] { display: none !important; }
+    [data-testid="stMainBlockContainer"] {
+        max-width: 780px !important;
+        padding-top: 1.1rem !important;
+        padding-bottom: 7.2rem !important;
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+    }
+    /* 顶部信息卡：头像 + 名字 + 好感度/城市/时间，一眼看完 */
+    .love-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(255, 255, 255, 0.6);
+        border-radius: 18px;
+        padding: 10px 14px;
+        margin: 0 0 8px 0;
+        box-shadow: 0 4px 14px rgba(80, 60, 130, 0.10);
+    }
+    .love-avatar {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        object-fit: cover;
+        flex-shrink: 0;
+        box-shadow: 0 2px 5px rgba(90, 70, 140, 0.18);
+    }
+    .love-emoji {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        background: #f3eefc;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 26px;
+        flex-shrink: 0;
+    }
+    .love-meta { flex: 1; min-width: 0; }
+    .love-name {
+        font-size: 17px;
+        font-weight: 700;
+        color: #3b2d5c;
+        line-height: 1.25;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .love-ver {
+        font-size: 10px;
+        font-weight: 500;
+        color: #8a7fa8;
+        background: rgba(255, 255, 255, 0.75);
+        padding: 1px 5px;
+        border-radius: 6px;
+    }
+    .love-sub {
+        font-size: 12px;
+        color: #7a6f96;
+        margin-top: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    /* 日期分隔线，替代每条消息上面的时间小字 */
+    .day-sep {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #8a7fa8;
+        font-size: 11px;
+        margin: 10px 4px 2px 4px;
+    }
+    .day-sep::before, .day-sep::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: rgba(120, 100, 170, 0.18);
+    }
+    /* 设置面板：收成一颗小胶囊，不抢聊天区的戏 */
+    [data-testid="stExpander"] { margin-bottom: 4px !important; }
+    [data-testid="stExpander"] details {
+        border: none !important;
+        background: transparent !important;
+    }
+    [data-testid="stExpander"] summary {
+        background: rgba(255, 255, 255, 0.55) !important;
+        border: 1px solid rgba(255, 255, 255, 0.6) !important;
+        border-radius: 14px !important;
+        padding: 6px 12px !important;
+        min-height: 0 !important;
+        font-size: 13px !important;
+        color: #5b4b86 !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stExpander"] summary:hover { background: rgba(255, 255, 255, 0.8) !important; }
+    [data-testid="stExpander"] summary svg { width: 16px !important; height: 16px !important; }
+    /* 撤回按钮弱化成小字，别每条消息都跳出来抢镜 */
+    [data-testid="stChatMessage"] button {
+        font-size: 11px !important;
+        padding: 0 4px !important;
+        min-height: 0 !important;
+        height: auto !important;
+        opacity: 0.55;
+        border: none !important;
+        background: transparent !important;
+        color: #6d6388 !important;
+    }
+    [data-testid="stChatMessage"] button:hover { opacity: 1; }
+    [data-testid="stChatMessage"] { margin-bottom: 2px !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -2999,30 +3126,46 @@ if "asked_rebuilt" not in st.session_state:
         pass
     st.session_state.asked_rebuilt = True
 
-st.title("📖 专属恋人 司徒静秋")
+# ===== v29 顶部信息卡：头像 + 名字 + 好感度/城市/时间，一眼看完 =====
+import html as _html
+
+current_bj_time = get_bj_time().strftime("%m月%d日 %H:%M")
+current_city = load_city() if load_city() else "未设置"
+
+aff = st.session_state.affection
+if aff >= 80: status_text = "💖 情意绵绵"
+elif aff >= 50: status_text = "❤️ 温婉相伴"
+elif aff >= 30: status_text = "💛 略有疏离"
+else: status_text = "💔 缘尽于此"
+
+_hdr_avatar = load_avatar()
+if _hdr_avatar.startswith(("data:image", "http")):
+    _hdr_avatar_html = f'<img class="love-avatar" src="{_hdr_avatar}" alt="头像">'
+else:
+    _hdr_avatar_html = f'<div class="love-emoji">{_html.escape(_hdr_avatar or "👧")}</div>'
+
+st.markdown(f"""
+<div class="love-head">
+    {_hdr_avatar_html}
+    <div class="love-meta">
+        <div class="love-name">司徒静秋 <span class="love-ver">🎨 v29</span></div>
+        <div class="love-sub">{status_text} · ❤️ {aff}/100 · 📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
+    </div>
+</div>
+""", unsafe_allow_html=True)
 
 if st.session_state.pop("cloud_auto_restored", False):
     st.success("☁️ 云端存档已自动恢复：长期记忆、聊天记录、好感度都从 GitHub 备份找回来了。")
 
-current_bj_time = get_bj_time().strftime("%Y年%m月%d日 %H:%M:%S")
-current_city = load_city() if load_city() else "未设置"
-st.caption(f"🕒 当前北京时间：{current_bj_time}  |  📍 你的城市：{current_city}  |  🎨 v28"
-           f"  |  🧠 {LLM_MODEL}")
+_restore_notice = st.session_state.pop("restore_notice", None)
+if _restore_notice:
+    st.success(_restore_notice)
 
-aff = st.session_state.affection
-if aff >= 80: status_text = "💖 情意绵绵 (热恋期)"
-elif aff >= 50: status_text = "❤️ 温婉相伴 (稳定期)"
-elif aff >= 30: status_text = "💛 略有疏离 (平淡期)"
-else: status_text = "💔 缘尽于此 (随时分手)"
-st.progress(aff / 100, text=f"当前好感度：{aff}/100 ({status_text})")
-
-# 🎬 好感度剧情事件：升档必弹一次里程碑；同档跟着用户消息按概率随机
-_ev_fired = check_events()
-if _ev_fired and st.session_state.get("last_event"):
-    st.caption(f"🎬 刚刚触发了一段新剧情：{st.session_state.last_event['title']}（往下翻，她说话了）")
+# 🎬 好感度剧情事件：升档必弹一次里程碑；同档跟着用户消息按概率随机（提示走 toast，不占页面）
+check_events()
 
 # ================= 7. 侧边面板 =================
-with st.expander("🧠 点击展开：面板与设置"):
+with st.expander("⚙️ 设置与记忆"):
     st.write("### 📖 她的私人日记")
     _diary_text = load_or_generate_diary()
     # 日记是多段的，用 markdown 硬换行保住分段（否则会挤成一坨）
@@ -3470,7 +3613,11 @@ with st.expander("🧠 点击展开：面板与设置"):
     
     st.write("---")
     
-    uploaded_file = st.file_uploader("上传 json 备份文件，恢复记忆与全部设置", type=["json"], key="memory_restore_upload")
+    # 📤 上传备份后：自动检测 → 恢复 → 自动同步 GitHub 云端 → 刷新页面（v29）
+    if "memory_restore_nonce" not in st.session_state:
+        st.session_state["memory_restore_nonce"] = "a"
+    _restore_upload_key = "memory_restore_upload_" + str(st.session_state["memory_restore_nonce"])
+    uploaded_file = st.file_uploader("上传 json 备份文件，恢复记忆与全部设置（上传后自动同步云端）", type=["json"], key=_restore_upload_key)
     if uploaded_file is not None:
         try:
             _restore_data = json.load(uploaded_file)
@@ -3480,8 +3627,27 @@ with st.expander("🧠 点击展开：面板与设置"):
         if _restore_data is not None:
             _ok, _restore_msg = apply_full_backup(_restore_data)
             if _ok:
-                st.success(_restore_msg + "！")
-                time.sleep(1)
+                _sync_note = ""
+                if GITHUB_TOKEN and GITHUB_REPO:
+                    with st.spinner("已恢复，正在把这份记忆同步到 GitHub 云端备份…"):
+                        try:
+                            _upload_synced = auto_cloud_backup(st.session_state.messages, silent=True, force=True)
+                        except Exception:
+                            _upload_synced = False
+                    if _upload_synced:
+                        try:
+                            save_memory_cloud_count(0)
+                            save_memory_cloud_status(True)
+                        except Exception:
+                            pass
+                        _sync_note = " ☁️ 已自动同步到 GitHub 云端备份"
+                    else:
+                        _sync_note = "（自动同步到 GitHub 失败，可稍后点“一键备份到云端”）"
+                else:
+                    _sync_note = "（未配置 GitHub 备份，仅本机生效）"
+                # 换 key 重置上传控件，避免 rerun 后把同一个文件再恢复一遍
+                st.session_state["memory_restore_nonce"] = str(uuid.uuid4())[:8]
+                st.session_state["restore_notice"] = _restore_msg + "！" + _sync_note
                 st.rerun()
             else:
                 st.error(_restore_msg)
@@ -3962,13 +4128,19 @@ def run_chat():
     display_msgs = st.session_state.messages[-15:] if len(st.session_state.messages) > 15 else st.session_state.messages
     latest_idx = len(st.session_state.messages) - 1
     _last_event_shown = None
+    _last_day_shown = None
 
     for idx, msg in enumerate(display_msgs):
         if msg["role"] != "system":
+            _msg_time = str(msg.get("time") or "")
+            _day_match = re.match(r"^(?:\d{4}-)?(\d{2}-\d{2})", _msg_time)
+            _day_key = _day_match.group(1) if _day_match else ""
+            if _day_key and _day_key != _last_day_shown:
+                _day_label = _day_key.replace("-", "月", 1) + "日"
+                st.markdown(f'<div class="day-sep">{_day_label}</div>', unsafe_allow_html=True)
+                _last_day_shown = _day_key
             avatar_to_use = current_avatar if msg["role"] == "assistant" else current_user_avatar
             with st.chat_message(msg["role"], avatar=avatar_to_use):
-                if "time" in msg:
-                    st.caption(f"🕒 {msg['time']}")
                 # 同一段剧情的多口气泡只在第一口上打一次标签，避免每句都挂 🎬
                 if msg.get("event") and msg["event"] != _last_event_shown:
                     st.caption(f"🎬 剧情事件 · {msg['event']}")
@@ -4627,7 +4799,7 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
-_CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…（点 📎 可附图片一起发 · 粘贴视频链接也行 · /撤回 · /发照片）"
+_CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…"
 try:
     _chat_accepts_file = "accept_file" in inspect.signature(st.chat_input).parameters
 except Exception:
