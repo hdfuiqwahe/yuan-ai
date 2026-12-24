@@ -3172,13 +3172,10 @@ st.markdown("""
     .stage-img.broken { display: none; }
     .avatar-stage[data-avatar-style="anime"] .stage-real,
     .avatar-stage[data-avatar-style="real"] .stage-anime { opacity: 0; pointer-events: none; }
-    .avatar-stage[data-avatar-style="anime"] .eyelids-real,
-    .avatar-stage[data-avatar-style="real"] .eyelids-anime { display: none; }
-    .eyelids { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
-    .eyelid { position: absolute; display: block; border-radius: 52% 52% 46% 46% / 68% 68% 32% 32%; opacity: 0; transform: translate(-50%, -50%) rotate(var(--rot, 0deg)) scaleY(.08); transform-origin: 50% 50%; animation: eyelidBlink 5.6s infinite ease-in-out; animation-delay: var(--blink-delay, 0s); }
-    .avatar-stage[data-avatar-style="anime"] .eyelid { background: linear-gradient(180deg, #fdeeee 0%, #f8e2df 66%, #efc8c5 100%); border-bottom: 2px solid #59384a; box-shadow: 0 1px 2px rgba(89, 56, 74, .28); }
-    .avatar-stage[data-avatar-style="real"] .eyelid { background: linear-gradient(180deg, #efc8c1 0%, #e8b8b3 62%, #cf9b9b 100%); border-bottom: 2px solid #5b3a3c; box-shadow: 0 1px 2px rgba(91, 58, 60, .28); }
-    .eyelid:nth-child(2) { --blink-delay: .02s; }
+    /* 眨眼：直接叠一张闭眼帧（媒体管道按人脸关键点生成的羽化眼睑 + 睫毛线），比肤色色块自然 */
+    .stage-closed { z-index: 3; opacity: 0; pointer-events: none; animation: stageBlink 5.6s infinite ease-in-out; }
+    .avatar-stage[data-avatar-style="anime"] .stage-closed-real,
+    .avatar-stage[data-avatar-style="real"] .stage-closed-anime { display: none; }
     .avatar-stage.talking .stage-figure { animation: stageTalk 1.05s ease-in-out infinite; }
     .avatar-stage.talking .stage-halo { animation: haloTalk 1.05s ease-in-out infinite; }
     .stage-bubble { position: absolute; right: -10px; top: -8px; z-index: 4; display: flex; align-items: center; gap: 3px; padding: 6px 8px; border-radius: 12px 12px 12px 4px; background: #fff; box-shadow: 0 3px 10px rgba(80, 50, 130, .2); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .2s ease, transform .2s ease; pointer-events: none; }
@@ -3213,7 +3210,7 @@ st.markdown("""
     @keyframes stageTalk { 0%, 100% { transform: translateY(0) scale(1.008) rotate(-0.4deg); } 50% { transform: translateY(-4px) scale(1.018) rotate(0.5deg); } }
     @keyframes haloBreath { 0%, 100% { opacity: .72; transform: translate(-50%, -50%) scale(.96); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.03); } }
     @keyframes haloTalk { 0%, 100% { opacity: .9; transform: translate(-50%, -50%) scale(.98); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); } }
-    @keyframes eyelidBlink { 0%, 90.5%, 98%, 100% { opacity: 0; transform: translate(-50%, -50%) rotate(var(--rot, 0deg)) scaleY(.08); } 92% { opacity: 1; transform: translate(-50%, -50%) rotate(var(--rot, 0deg)) scaleY(1); } 96.5% { opacity: 1; transform: translate(-50%, -50%) rotate(var(--rot, 0deg)) scaleY(1); } }
+    @keyframes stageBlink { 0%, 90.5%, 97.5%, 100% { opacity: 0; } 92%, 96% { opacity: 1; } }
     @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(110, 212, 154, .45); } 70% { box-shadow: 0 0 0 5px rgba(110, 212, 154, 0); } 100% { box-shadow: 0 0 0 0 rgba(110, 212, 154, 0); } }
     @keyframes dotBounce { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
     @keyframes barDance { 0%, 100% { height: 4px; } 50% { height: 12px; } }
@@ -3386,7 +3383,7 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "31"
+_asset_v = "32"
 _stage_html = f"""
 <div class="avatar-stage" data-avatar-style="anime" aria-label="司徒静秋的虚拟形象">
   <div class="stage-info">
@@ -3409,14 +3406,8 @@ _stage_html = f"""
       <div class="stage-fallback"><span>👧</span></div>
       <img class="stage-img stage-anime" src="/app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋二次元形象" draggable="false">
       <img class="stage-img stage-real" src="/app/static/avatar_real.jpg?v={_asset_v}" alt="司徒静秋三次元形象" draggable="false">
-      <div class="eyelids eyelids-anime" aria-hidden="true">
-        <span class="eyelid" style="left:47.6%;top:35.3%;width:9.4%;height:4.8%;--rot:1.5deg"></span>
-        <span class="eyelid" style="left:63.9%;top:36.7%;width:9.4%;height:4.8%;--rot:1.5deg"></span>
-      </div>
-      <div class="eyelids eyelids-real" aria-hidden="true">
-        <span class="eyelid" style="left:32.0%;top:48.6%;width:8.0%;height:4.4%;--rot:5deg"></span>
-        <span class="eyelid" style="left:53.0%;top:51.5%;width:8.0%;height:4.4%;--rot:5deg"></span>
-      </div>
+      <img class="stage-img stage-closed stage-closed-anime" src="/app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+      <img class="stage-img stage-closed stage-closed-real" src="/app/static/avatar_real_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
       <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
     </div>
     <div class="talk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
