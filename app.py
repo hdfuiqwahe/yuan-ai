@@ -3383,7 +3383,7 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "32"
+_asset_v = "33"
 _stage_html = f"""
 <div class="avatar-stage" data-avatar-style="anime" aria-label="司徒静秋的虚拟形象">
   <div class="stage-info">
@@ -3404,10 +3404,10 @@ _stage_html = f"""
     <div class="stage-halo"></div>
     <div class="stage-figure">
       <div class="stage-fallback"><span>👧</span></div>
-      <img class="stage-img stage-anime" src="/app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋二次元形象" draggable="false">
-      <img class="stage-img stage-real" src="/app/static/avatar_real.jpg?v={_asset_v}" alt="司徒静秋三次元形象" draggable="false">
-      <img class="stage-img stage-closed stage-closed-anime" src="/app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-      <img class="stage-img stage-closed stage-closed-real" src="/app/static/avatar_real_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+      <img class="stage-img stage-anime" src="app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋二次元形象" draggable="false">
+      <img class="stage-img stage-real" src="app/static/avatar_real.jpg?v={_asset_v}" alt="司徒静秋三次元形象" draggable="false">
+      <img class="stage-img stage-closed stage-closed-anime" src="app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+      <img class="stage-img stage-closed stage-closed-real" src="app/static/avatar_real_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
       <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
     </div>
     <div class="talk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
