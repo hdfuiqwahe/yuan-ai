@@ -3127,7 +3127,7 @@ st.markdown("""
         padding-left: 1rem !important;
         padding-right: 1rem !important;
     }
-    /* ===== v30 顶部虚拟形象：二次元 / 三次元双形态，常驻、呼吸、眨眼、说话浮动 ===== */
+    /* ===== v34 顶部 3D 虚拟形象：夏柠柒（红果漫剧 3D CG 形象），常驻、呼吸、眨眼、说话浮动、3D 倾斜 ===== */
     /* 让包住形象卡的元素容器负责吸顶：sticky 必须作用在横跨整页的父块上，
        否则滚动出 stMarkdown 自身高度后卡片就会跟着滚走 */
     [data-testid="stElementContainer"]:has(.avatar-stage) {
@@ -3136,47 +3136,56 @@ st.markdown("""
         z-index: 40;
     }
     .avatar-stage {
+        --rx: 0deg;
+        --ry: 0deg;
         position: relative;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 14px;
-        background: rgba(255, 255, 255, 0.74);
-        border: 1px solid rgba(255, 255, 255, 0.72);
-        border-radius: 22px;
-        padding: 14px 16px;
+        gap: 16px;
+        background:
+            radial-gradient(120% 170% at 88% 8%, rgba(255, 172, 232, .32) 0%, rgba(255, 172, 232, 0) 46%),
+            linear-gradient(135deg, #241a3d 0%, #3a285c 50%, #5b3679 100%);
+        border: 1px solid rgba(255, 255, 255, .26);
+        border-radius: 24px;
+        padding: 16px 18px;
         margin: 0 0 8px 0;
-        box-shadow: 0 8px 26px rgba(80, 60, 130, 0.13);
-        transition: padding .22s ease, border-radius .22s ease, background .22s ease, box-shadow .22s ease, gap .22s ease;
+        box-shadow: 0 14px 36px rgba(42, 22, 78, .36), inset 0 1px 0 rgba(255, 255, 255, .22);
+        overflow: hidden;
+        perspective: 900px;
+        transition: padding .22s ease, border-radius .22s ease, box-shadow .22s ease, gap .22s ease;
     }
-    .stage-info { flex: 1 1 auto; min-width: 0; }
+    .avatar-stage::before {
+        content: "";
+        position: absolute; inset: -40% -10% auto auto; width: 70%; height: 160%;
+        background: radial-gradient(closest-side, rgba(255, 150, 224, .18), rgba(255, 150, 224, 0) 70%);
+        pointer-events: none; z-index: 0;
+    }
+    .stage-info { position: relative; z-index: 2; flex: 1 1 auto; min-width: 0; }
     .stage-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .stage-name { font-size: 20px; font-weight: 700; color: #3b2d5c; line-height: 1.2; letter-spacing: .5px; }
-    .stage-ver { font-size: 10px; font-weight: 500; color: #8a7fa8; background: rgba(255,255,255,.78); padding: 1px 6px; border-radius: 6px; }
-    .stage-live { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #7a6f96; background: rgba(255,255,255,.65); padding: 2px 8px; border-radius: 999px; }
-    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #6ed49a; display: inline-block; animation: livePulse 2.4s ease-out infinite; }
-    .avatar-stage.talking .live-dot { background: #e58ec2; animation-duration: 1.1s; }
-    .avatar-stage.talking .stage-live { color: #b05a90; }
-    .stage-sub { font-size: 13px; color: #6f6392; margin-top: 8px; line-height: 1.45; }
-    .stage-meta { font-size: 12px; color: #8a7fa8; margin-top: 3px; line-height: 1.45; }
-    .stage-quote { font-size: 13px; color: #5b4b86; margin-top: 8px; line-height: 1.55; font-style: italic; max-width: 22em; }
-    .stage-controls { display: inline-flex; align-items: center; gap: 2px; margin-top: 10px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.62); border: 1px solid rgba(160,140,207,.2); }
-    .stage-chip { appearance: none; border: 0; background: transparent; color: #7a6f96; font-size: 12px; line-height: 1; padding: 7px 13px; border-radius: 999px; cursor: pointer; font-family: inherit; transition: background .2s ease, color .2s ease, box-shadow .2s ease; }
-    .stage-chip:hover { color: #4f3f78; }
-    .stage-chip.active { background: linear-gradient(135deg, #d7b9f7 0%, #b99bea 100%); color: #fff; font-weight: 600; box-shadow: 0 2px 6px rgba(120, 90, 180, .25); }
-    .stage-visual { position: relative; flex: 0 0 150px; width: 150px; display: flex; flex-direction: column; align-items: center; }
-    .stage-halo { position: absolute; left: 50%; top: 46%; width: 210px; height: 210px; transform: translate(-50%, -50%); background: radial-gradient(closest-side, rgba(255, 224, 245, .85), rgba(224, 195, 252, .35) 55%, rgba(224, 195, 252, 0) 72%); z-index: 0; pointer-events: none; animation: haloBreath 5.2s ease-in-out infinite; }
-    .stage-figure { position: relative; width: 150px; aspect-ratio: 3 / 4; z-index: 1; transform-origin: 50% 100%; animation: stageBreathe 4.8s ease-in-out infinite; }
-    .stage-fallback { position: absolute; inset: 0; border-radius: 20px; background: linear-gradient(160deg, #f3e7ff 0%, #e6d3fb 100%); display: flex; align-items: center; justify-content: center; font-size: 54px; overflow: hidden; }
-    .stage-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center top; border-radius: 20px; border: 2px solid rgba(255,255,255,.85); box-shadow: 0 10px 24px rgba(80, 50, 130, .22); user-select: none; -webkit-user-drag: none; transition: opacity .35s ease; z-index: 2; opacity: 1; }
+    .stage-name { font-size: 20px; font-weight: 700; color: #fff; line-height: 1.2; letter-spacing: .5px; text-shadow: 0 2px 10px rgba(0, 0, 0, .3); }
+    .stage-ver { font-size: 10px; font-weight: 500; color: #f3e9ff; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .2); padding: 1px 6px; border-radius: 6px; }
+    .stage-live { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #f6ebff; background: rgba(255, 255, 255, .13); padding: 2px 8px; border-radius: 999px; }
+    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #ffb1e0; display: inline-block; animation: livePulse 2.4s ease-out infinite; }
+    .avatar-stage.talking .live-dot { background: #ffd166; animation-duration: 1.1s; }
+    .avatar-stage.talking .stage-live { color: #ffe3a6; }
+    .stage-sub { font-size: 13px; color: #f4dcff; margin-top: 8px; line-height: 1.45; }
+    .stage-meta { font-size: 12px; color: rgba(240, 228, 255, .78); margin-top: 3px; line-height: 1.45; }
+    .stage-quote { font-size: 13px; color: #ffe7f6; margin-top: 8px; line-height: 1.55; font-style: italic; max-width: 22em; }
+    .stage-model { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding: 3px 9px; border-radius: 999px; font-size: 11px; color: #ffe9f8; background: linear-gradient(135deg, rgba(255, 140, 220, .26), rgba(170, 130, 255, .22)); border: 1px solid rgba(255, 255, 255, .26); }
+    .stage-model b { font-size: 10px; letter-spacing: .5px; padding: 1px 4px; border-radius: 4px; background: #ffd7f2; color: #5b2b74; }
+    .stage-visual { position: relative; flex: 0 0 152px; width: 152px; display: flex; flex-direction: column; align-items: center; z-index: 1; perspective: 800px; }
+    .stage-halo { position: absolute; left: 50%; top: 46%; width: 236px; height: 236px; transform: translate(-50%, -50%); background: radial-gradient(closest-side, rgba(255, 200, 245, .55), rgba(186, 140, 255, .25) 55%, rgba(186, 140, 255, 0) 72%); z-index: 0; pointer-events: none; animation: haloBreath 5.2s ease-in-out infinite; }
+    .stage-floor { position: absolute; left: 50%; bottom: -12px; width: 140px; height: 24px; transform: translateX(-50%); background: radial-gradient(closest-side, rgba(255, 160, 230, .4), rgba(255, 160, 230, 0) 75%); z-index: 0; pointer-events: none; }
+    .stage-figure { position: relative; width: 152px; aspect-ratio: 3 / 4; z-index: 1; transform-style: preserve-3d; }
+    .stage-tilt { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateX(var(--rx)) rotateY(var(--ry)); transition: transform .18s ease-out; }
+    .stage-breathe { position: absolute; inset: 0; transform-origin: 50% 100%; animation: stageBreathe 4.8s ease-in-out infinite; }
+    .stage-fallback { position: absolute; inset: 0; border-radius: 20px; background: linear-gradient(160deg, #3a2a5c 0%, #221733 100%); display: flex; align-items: center; justify-content: center; font-size: 54px; overflow: hidden; }
+    .stage-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; border-radius: 20px; border: 2px solid rgba(255, 255, 255, .72); box-shadow: 0 14px 30px rgba(10, 4, 26, .55), 0 0 22px rgba(255, 170, 235, .22); user-select: none; -webkit-user-drag: none; transition: opacity .35s ease; z-index: 2; opacity: 1; }
     .stage-img.broken { display: none; }
-    .avatar-stage[data-avatar-style="anime"] .stage-real,
-    .avatar-stage[data-avatar-style="real"] .stage-anime { opacity: 0; pointer-events: none; }
     /* 眨眼：直接叠一张闭眼帧（媒体管道按人脸关键点生成的羽化眼睑 + 睫毛线），比肤色色块自然 */
     .stage-closed { z-index: 3; opacity: 0; pointer-events: none; animation: stageBlink 5.6s infinite ease-in-out; }
-    .avatar-stage[data-avatar-style="anime"] .stage-closed-real,
-    .avatar-stage[data-avatar-style="real"] .stage-closed-anime { display: none; }
-    .avatar-stage.talking .stage-figure { animation: stageTalk 1.05s ease-in-out infinite; }
+    .avatar-stage.talking .stage-breathe { animation: stageTalk 1.05s ease-in-out infinite; }
     .avatar-stage.talking .stage-halo { animation: haloTalk 1.05s ease-in-out infinite; }
     .stage-bubble { position: absolute; right: -10px; top: -8px; z-index: 4; display: flex; align-items: center; gap: 3px; padding: 6px 8px; border-radius: 12px 12px 12px 4px; background: #fff; box-shadow: 0 3px 10px rgba(80, 50, 130, .2); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .2s ease, transform .2s ease; pointer-events: none; }
     .stage-bubble i { width: 4px; height: 4px; border-radius: 50%; background: #a984e0; display: block; animation: dotBounce 1s infinite ease-in-out; }
@@ -3191,43 +3200,45 @@ st.markdown("""
     .talk-bars i:nth-child(3) { animation-delay: .24s !important; }
     .talk-bars i:nth-child(4) { animation-delay: .36s !important; }
     /* 滚动后收成小条常驻，不挡聊天 */
-    .avatar-stage.compact { padding: 7px 12px; border-radius: 16px; gap: 10px; background: rgba(255, 255, 255, .9); box-shadow: 0 4px 16px rgba(80, 60, 130, .16); }
+    .avatar-stage.compact { padding: 7px 12px; border-radius: 17px; gap: 10px; box-shadow: 0 6px 18px rgba(42, 22, 78, .3); background: linear-gradient(135deg, rgba(36, 26, 61, .96) 0%, rgba(91, 54, 121, .96) 100%); }
     .avatar-stage.compact .stage-sub,
     .avatar-stage.compact .stage-meta,
     .avatar-stage.compact .stage-quote,
+    .avatar-stage.compact .stage-model,
     .avatar-stage.compact .talk-bars { display: none; }
-    .avatar-stage.compact .stage-controls { margin-top: 4px; padding: 2px; }
-    .avatar-stage.compact .stage-chip { padding: 4px 9px; font-size: 10px; }
     .avatar-stage.compact .stage-name { font-size: 16px; }
     .avatar-stage.compact .stage-live { font-size: 10px; padding: 2px 7px; }
-    .avatar-stage.compact .stage-visual { flex-basis: 54px; width: 54px; }
-    .avatar-stage.compact .stage-figure { width: 54px; border-radius: 12px; animation: none; }
-    .avatar-stage.compact .stage-img { border-radius: 12px; border-width: 1px; box-shadow: 0 3px 8px rgba(80, 50, 130, .18); }
-    .avatar-stage.compact .stage-halo { width: 80px; height: 80px; }
+    .avatar-stage.compact .stage-visual { flex-basis: 48px; width: 48px; }
+    .avatar-stage.compact .stage-figure { width: 48px; }
+    .avatar-stage.compact .stage-img { border-radius: 11px; border-width: 1px; box-shadow: 0 3px 8px rgba(10, 4, 26, .4); }
+    .avatar-stage.compact .stage-halo { width: 76px; height: 76px; }
+    .avatar-stage.compact .stage-floor { display: none; }
+    .avatar-stage.compact .stage-tilt { transform: none; }
     .avatar-stage.compact .stage-bubble { right: -4px; top: -6px; padding: 4px 6px; }
-    .avatar-stage.compact .stage-fallback { font-size: 26px; border-radius: 12px; }
+    .avatar-stage.compact .stage-fallback { font-size: 26px; border-radius: 11px; }
     @keyframes stageBreathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-2px) scale(1.012); } }
     @keyframes stageTalk { 0%, 100% { transform: translateY(0) scale(1.008) rotate(-0.4deg); } 50% { transform: translateY(-4px) scale(1.018) rotate(0.5deg); } }
     @keyframes haloBreath { 0%, 100% { opacity: .72; transform: translate(-50%, -50%) scale(.96); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.03); } }
     @keyframes haloTalk { 0%, 100% { opacity: .9; transform: translate(-50%, -50%) scale(.98); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); } }
     @keyframes stageBlink { 0%, 90.5%, 97.5%, 100% { opacity: 0; } 92%, 96% { opacity: 1; } }
-    @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(110, 212, 154, .45); } 70% { box-shadow: 0 0 0 5px rgba(110, 212, 154, 0); } 100% { box-shadow: 0 0 0 0 rgba(110, 212, 154, 0); } }
+    @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(255, 177, 224, .5); } 70% { box-shadow: 0 0 0 5px rgba(255, 177, 224, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 177, 224, 0); } }
     @keyframes dotBounce { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
     @keyframes barDance { 0%, 100% { height: 4px; } 50% { height: 12px; } }
     @media (max-width: 480px) {
-        .avatar-stage { padding: 12px; gap: 10px; border-radius: 18px; }
-        .stage-name { font-size: 18px; }
+        .avatar-stage { padding: 12px; gap: 10px; border-radius: 20px; }
+        .stage-name { font-size: 19px; }
         .stage-sub { font-size: 12px; margin-top: 6px; }
         .stage-meta { font-size: 11px; }
         .stage-quote { font-size: 12px; margin-top: 6px; }
-        .stage-controls { margin-top: 8px; }
-        .stage-chip { padding: 6px 10px; font-size: 11px; }
-        .stage-visual { flex-basis: 116px; width: 116px; }
-        .stage-figure { width: 116px; border-radius: 16px; }
-        .stage-img { border-radius: 16px; }
-        .stage-halo { width: 160px; height: 160px; }
+        .stage-model { margin-top: 8px; font-size: 10px; }
+        .stage-visual { flex-basis: 118px; width: 118px; }
+        .stage-figure { width: 118px; }
+        .stage-img { border-radius: 16px; object-position: 50% 16%; }
+        .stage-halo { width: 170px; height: 170px; }
         .stage-fallback { font-size: 40px; }
         .avatar-stage.compact { padding: 6px 10px; }
+        .avatar-stage.compact .stage-visual { flex-basis: 44px; width: 44px; }
+        .avatar-stage.compact .stage-figure { width: 44px; }
     }
     /* 日期分隔线，替代每条消息上面的时间小字 */
     .day-sep {
@@ -3363,7 +3374,7 @@ if "asked_rebuilt" not in st.session_state:
         pass
     st.session_state.asked_rebuilt = True
 
-# ===== v30 顶部虚拟形象：二次元 / 三次元双形态，常驻、呼吸、眨眼、说话浮动 =====
+# ===== v34 顶部 3D 虚拟形象：夏柠柒（红果漫剧 3D CG 形象），常驻、呼吸、眨眼、说话浮动、3D 倾斜 =====
 import html as _html
 
 current_bj_time = get_bj_time().strftime("%m月%d日 %H:%M")
@@ -3383,9 +3394,9 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "33"
+_asset_v = "34"
 _stage_html = f"""
-<div class="avatar-stage" data-avatar-style="anime" aria-label="司徒静秋的虚拟形象">
+<div class="avatar-stage" aria-label="司徒静秋的3D虚拟形象">
   <div class="stage-info">
     <div class="stage-name-row">
       <span class="stage-name">司徒静秋</span>
@@ -3395,22 +3406,22 @@ _stage_html = f"""
     <div class="stage-sub">{status_text} · ❤️ {aff}/100</div>
     <div class="stage-meta">📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
     <div class="stage-quote">“{_stage_quote}”</div>
-    <div class="stage-controls" role="group" aria-label="切换虚拟形象风格">
-      <button type="button" class="stage-chip active" data-avatar-choice="anime" aria-pressed="true">二次元</button>
-      <button type="button" class="stage-chip" data-avatar-choice="real" aria-pressed="false">三次元</button>
-    </div>
+    <div class="stage-model"><b>3D</b> 夏柠柒 · 红果漫剧形象</div>
   </div>
   <div class="stage-visual">
     <div class="stage-halo"></div>
     <div class="stage-figure">
-      <div class="stage-fallback"><span>👧</span></div>
-      <img class="stage-img stage-anime" src="app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋二次元形象" draggable="false">
-      <img class="stage-img stage-real" src="app/static/avatar_real.jpg?v={_asset_v}" alt="司徒静秋三次元形象" draggable="false">
-      <img class="stage-img stage-closed stage-closed-anime" src="app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-      <img class="stage-img stage-closed stage-closed-real" src="app/static/avatar_real_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+      <div class="stage-tilt">
+        <div class="stage-breathe">
+          <div class="stage-fallback"><span>👩</span></div>
+          <img class="stage-img" src="app/static/avatar_3d.jpg?v={_asset_v}" alt="司徒静秋3D虚拟形象（夏柠柒）" draggable="false">
+          <img class="stage-img stage-closed" src="app/static/avatar_3d_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+        </div>
+      </div>
       <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
     </div>
     <div class="talk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="stage-floor"></div>
   </div>
 </div>
 """
@@ -3419,36 +3430,7 @@ st.markdown(_stage_html, unsafe_allow_html=True)
 _AVATAR_JS = r"""
 <script>
 (function () {
-  var KEY = 'situ_avatar_style_v1';
-  var A = window.__SJQ_AVATAR__ || (window.__SJQ_AVATAR__ = { timer: 0, clickBound: false, scrollBound: false, lastSig: null, assistUntil: 0, style: null, compact: false, raf: 0 });
-  function readStyle() {
-    try { var v = localStorage.getItem(KEY); return v === 'real' ? 'real' : 'anime'; } catch (e) { return 'anime'; }
-  }
-  function applyStyle(style) {
-    A.style = style;
-    var stages = document.querySelectorAll('.avatar-stage');
-    for (var i = 0; i < stages.length; i++) stages[i].setAttribute('data-avatar-style', style);
-    var chips = document.querySelectorAll('.stage-chip[data-avatar-choice]');
-    for (var j = 0; j < chips.length; j++) {
-      var on = chips[j].getAttribute('data-avatar-choice') === style;
-      chips[j].classList.toggle('active', on);
-      chips[j].setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-  }
-  function setStyle(style) {
-    try { localStorage.setItem(KEY, style); } catch (e) {}
-    applyStyle(style);
-  }
-  if (!A.clickBound) {
-    A.clickBound = true;
-    document.addEventListener('click', function (ev) {
-      var target = ev.target;
-      var btn = target && target.closest ? target.closest('.stage-chip[data-avatar-choice]') : null;
-      if (!btn) return;
-      ev.preventDefault();
-      setStyle(btn.getAttribute('data-avatar-choice') === 'real' ? 'real' : 'anime');
-    }, true);
-  }
+  var A = window.__SJQ_AVATAR__ || (window.__SJQ_AVATAR__ = { timer: 0, scrollBound: false, pointerBound: false, lastSig: null, assistUntil: 0, compact: false, raf: 0 });
   function audioPlaying() {
     var audios = document.querySelectorAll('audio');
     for (var i = 0; i < audios.length; i++) {
@@ -3476,10 +3458,36 @@ _AVATAR_JS = r"""
     if (se && se.scrollTop > t) t = se.scrollTop;
     return t;
   }
+  function resetTilt(stage) {
+    stage.style.setProperty('--rx', '0deg');
+    stage.style.setProperty('--ry', '0deg');
+  }
+  if (!A.pointerBound) {
+    A.pointerBound = true;
+    document.addEventListener('pointermove', function (ev) {
+      if (ev.pointerType === 'touch') return;
+      var stage = ev.target && ev.target.closest ? ev.target.closest('.avatar-stage') : null;
+      if (!stage) return;
+      if (stage.classList.contains('compact')) { resetTilt(stage); return; }
+      var fig = stage.querySelector('.stage-figure');
+      if (!fig) return;
+      var r = fig.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      var px = Math.max(-1, Math.min(1, (ev.clientX - (r.left + r.width / 2)) / (r.width / 2)));
+      var py = Math.max(-1, Math.min(1, (ev.clientY - (r.top + r.height / 2)) / (r.height / 2)));
+      stage.style.setProperty('--ry', (px * 11).toFixed(2) + 'deg');
+      stage.style.setProperty('--rx', (-py * 8).toFixed(2) + 'deg');
+    }, { passive: true });
+    document.addEventListener('pointerout', function (ev) {
+      var stage = ev.target && ev.target.closest ? ev.target.closest('.avatar-stage') : null;
+      if (!stage) return;
+      if (ev.relatedTarget && stage.contains(ev.relatedTarget)) return;
+      resetTilt(stage);
+    }, { passive: true });
+  }
   function tick() {
     var stages = document.querySelectorAll('.avatar-stage');
     if (!stages.length) return;
-    applyStyle(A.style || readStyle());
     var sig = assistantSig();
     if (A.lastSig === null || A.lastSig === undefined) {
       A.lastSig = sig;
@@ -3495,6 +3503,7 @@ _AVATAR_JS = r"""
       var el = stages[i];
       el.classList.toggle('talking', speaking);
       el.classList.toggle('compact', A.compact);
+      if (A.compact) resetTilt(el);
       var lt = el.querySelector('.stage-live-text');
       if (lt) {
         var want = speaking ? '说话中' : '在线';
@@ -3516,12 +3525,12 @@ _AVATAR_JS = r"""
     window.addEventListener('scroll', onScroll, { passive: true });
     document.addEventListener('scroll', onScroll, true);
   }
-  applyStyle(readStyle());
   tick();
 })();
 </script>
 """
 st.html(_AVATAR_JS, unsafe_allow_javascript=True)
+
 
 if st.session_state.pop("cloud_auto_restored", False):
     st.success("☁️ 云端存档已自动恢复：长期记忆、聊天记录、好感度都从 GitHub 备份找回来了。")
