@@ -17,6 +17,7 @@ import io
 import random 
 import inspect 
 from functools import lru_cache 
+import hashlib
 
 try:
     import edge_tts
@@ -303,7 +304,7 @@ MEMORY_HARD_MAX = 160          # 压缩一直失败时的兜底硬上限，超�
 MEMORY_COMPRESS_MAX_LINES = 6  # 早期记忆压缩后最多保留几条
 EVENT_STATE_FILE = "event_state.json"
 EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止连着刷出来
-EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
+EVENT_DAILY_CAP = 2            # 每天最多随机触发 2 次（v31 降额度：少调一次模型，也少刷屏）
 EVENT_RANDOM_CHANCE = {0: 0.04, 1: 0.06, 2: 0.09, 3: 0.12}  # 好感度越高，剧情越容易触发
 RECALL_MAX_TURNS = 3   # 只允许撤回最近 3 条自己发的消息，避免把太早的历史改乱
 ASKED_Q_FILE = "asked_questions.json"   # 今天她已经问过的问题（自动从聊天记录里重建），防重复提问
@@ -317,6 +318,11 @@ MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自�
 MEMORY_AUDIT_FILE = "memory_audit.json"  # 最近一次「记忆校准」的报告：删了什么、补了什么
 MEMORY_AUDIT_MAX_ADD = 3                 # 每次校准最多补 3 条新记忆，防止一次灌太多
 MEMORY_AUDIT_MAX_CHARS = 7000            # 喂给模型的聊天摘要最多这么多字（取最近的）
+
+# 💰 额度控制（v31）：每天最多聊几句、她每天最多主动几次 —— 防止 API 费用失控
+DAILY_USAGE_FILE = "daily_usage.txt"     # 今天宝宝已经说了几句（按天自动归零）
+DAILY_MSG_CAP_DEFAULT = 30               # 每天最多回复 30 条（设置面板里可改，0 = 不限）
+PROACTIVE_CAP_DEFAULT = 6                # 她每天最多主动开口 6 次（0 = 不限）
 
 # 🌟 她发照片：先让大模型想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
@@ -827,6 +833,13 @@ def apply_full_backup(data):
             _clean["photo_look"] = _saved["photo_look"].strip()
         if isinstance(_saved.get("photo_ref_url"), str):
             _clean["photo_ref_url"] = _saved["photo_ref_url"].strip()
+        # 💰 额度上限跟着备份走（明文密码不跟着走：万一备份来自别处，避免把人锁在门外）
+        for _cap_key in ("daily_msg_cap", "proactive_daily_cap"):
+            if _cap_key in _saved:
+                try:
+                    _clean[_cap_key] = max(0, int(_saved[_cap_key]))
+                except Exception:
+                    pass
         if _clean:
             save_settings(**_clean)
         st.session_state.voice_enabled = bool(_clean.get("voice_enabled", st.session_state.get("voice_enabled", True)))
@@ -1902,6 +1915,72 @@ def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
+# ================= 3.0.1 额度（v31）：每天聊几句 / 她主动几次 =================
+def _int_setting(key, default):
+    """从 settings.json 读一个整数开关；读坏了就用默认值，绝不抛异常。"""
+    try:
+        return int(str(load_settings().get(key, default)).strip())
+    except Exception:
+        return int(default)
+
+def daily_msg_cap():
+    """每天最多回复多少条宝宝的消息。0 = 不限。"""
+    return max(0, min(2000, _int_setting("daily_msg_cap", DAILY_MSG_CAP_DEFAULT)))
+
+def proactive_daily_cap():
+    """她每天最多主动开口多少次。0 = 不限。"""
+    return max(0, min(200, _int_setting("proactive_daily_cap", PROACTIVE_CAP_DEFAULT)))
+
+def quota_ok(count):
+    """今天的主动开口次数还没用完就算 OK；设成 0 表示不限。"""
+    cap = proactive_daily_cap()
+    try:
+        count = int(count)
+    except Exception:
+        count = 0
+    return True if cap <= 0 else count < cap
+
+def load_daily_usage():
+    """返回 {'date': 'YYYY-MM-DD', 'user_msgs': N, 'api_calls': M}；跨天自动归零。"""
+    today = get_bj_time().strftime("%Y-%m-%d")
+    try:
+        if os.path.exists(DAILY_USAGE_FILE):
+            with open(DAILY_USAGE_FILE, "r", encoding="utf-8") as f:
+                parts = f.read().strip().split(",")
+            if len(parts) >= 3 and parts[0] == today:
+                return {"date": today, "user_msgs": int(parts[1]), "api_calls": int(parts[2])}
+    except Exception:
+        pass
+    return {"date": today, "user_msgs": 0, "api_calls": 0}
+
+def save_daily_usage(usage):
+    today = get_bj_time().strftime("%Y-%m-%d")
+    out = {"date": today,
+           "user_msgs": int((usage or {}).get("user_msgs", 0) or 0),
+           "api_calls": int((usage or {}).get("api_calls", 0) or 0)}
+    try:
+        with open(DAILY_USAGE_FILE, "w", encoding="utf-8") as f:
+            f.write(f"{out['date']},{out['user_msgs']},{out['api_calls']}")
+    except Exception:
+        pass
+    return out
+
+def bump_daily_usage(user_msg=0, api_call=0):
+    """记一笔今天的用量（写盘失败也不影响聊天）。"""
+    u = load_daily_usage()
+    u["user_msgs"] = int(u.get("user_msgs", 0)) + int(user_msg)
+    u["api_calls"] = int(u.get("api_calls", 0)) + int(api_call)
+    return save_daily_usage(u)
+
+def quota_summary_text():
+    """给设置面板显示的一行额度状态。"""
+    u = load_daily_usage()
+    msg_cap = daily_msg_cap()
+    pro_cap = proactive_daily_cap()
+    msg_txt = f"{u.get('user_msgs', 0)}/{msg_cap}" if msg_cap > 0 else f"{u.get('user_msgs', 0)}/不限"
+    pro_txt = f"{load_quota()}/{pro_cap}" if pro_cap > 0 else f"{load_quota()}/不限"
+    return f"今天已聊 {msg_txt} 句 · 她已主动开口 {pro_txt} 次"
+
 # ================= 3.1 好感度剧情事件 =================
 def affection_tier(score):
     try:
@@ -2726,8 +2805,121 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
+# ================= 5.9 访问密码（v31）：公开链接也能锁住 =================
+# 优先级：环境变量/Secrets 的 APP_PASSWORD > settings.json 里的 access_password > 内置默认值
+ACCESS_PASSWORD_ENV = (os.getenv("APP_PASSWORD", "") or _get_secret("APP_PASSWORD") or "").strip()
+DEFAULT_ACCESS_PASSWORD = "Jingqiu@2024"
+_AUTH_SALT = "situ-jingqiu-access-v31"
+AUTH_MAX_TRIES = 5      # 连续输错几次就暂时锁一下，防暴力试密码
+AUTH_LOCK_SEC = 30
+
+def current_access_password():
+    """当前生效的访问密码。"""
+    pw = ACCESS_PASSWORD_ENV
+    if not pw:
+        try:
+            pw = str(load_settings().get("access_password", "") or "").strip()
+        except Exception:
+            pw = ""
+    return pw or DEFAULT_ACCESS_PASSWORD
+
+def auth_token(pw):
+    """把密码换成短令牌放进网址，用于「记住这台设备」，URL 里不出现明文密码。"""
+    return hashlib.sha256((_AUTH_SALT + "|" + str(pw)).encode("utf-8")).hexdigest()[:20]
+
+def _qp_get(key):
+    try:
+        v = st.query_params.get(key)
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else ""
+        return str(v or "")
+    except Exception:
+        return ""
+
+def _qp_set(key, value):
+    try:
+        st.query_params[key] = str(value)
+    except Exception:
+        pass
+
+def _qp_del(key):
+    try:
+        if key in st.query_params:
+            del st.query_params[key]
+    except Exception:
+        pass
+
+def _login_css():
+    st.markdown("""
+<style>
+    #MainMenu, footer, header { visibility: hidden; }
+    [data-testid="stHeader"] { display: none !important; }
+    .stApp {
+        background: linear-gradient(160deg, #e0c3fc 0%, #c9b6f7 40%, #8ec5fc 100%) !important;
+        background-repeat: no-repeat !important; background-size: 100% 100% !important;
+    }
+    .lock-title { text-align:center; font-size:1.55rem; font-weight:700; color:#4b3b6b;
+                  letter-spacing:.06em; margin: 13vh 0 6px 0; }
+    .lock-sub { text-align:center; font-size:.85rem; color:#6b5b8a; margin-bottom:14px; }
+    [data-testid="stForm"] { background: rgba(255,255,255,.55);
+        border: 1px solid rgba(255,255,255,.72); border-radius: 18px;
+        padding: 16px 14px 6px 14px; box-shadow: 0 10px 30px rgba(90,70,140,.12); }
+</style>
+""", unsafe_allow_html=True)
+
+def require_access():
+    """没通过密码就不往下执行——挡在加载人设、聊天记录、调用 API 之前。"""
+    pw = current_access_password()
+    if not pw:
+        return
+    tok = auth_token(pw)
+    if st.session_state.get("access_ok"):
+        return
+    if _qp_get("k") and _qp_get("k") == tok:
+        st.session_state.access_ok = True
+        return
+
+    _login_css()
+    _tries = int(st.session_state.get("access_tries", 0) or 0)
+    _lock_until = float(st.session_state.get("access_lock_until", 0) or 0)
+    _now = time.time()
+    if _tries >= AUTH_MAX_TRIES and _now < _lock_until:
+        st.warning(f"输错太多次啦，{int(_lock_until - _now) + 1} 秒后再试……")
+        st.stop()
+
+    _, _mid, _ = st.columns([1, 2.4, 1])
+    with _mid:
+        st.markdown('<div class="lock-title">🔐 司徒静秋</div>', unsafe_allow_html=True)
+        st.markdown('<div class="lock-sub">这里只属于我们两个人……请输入访问密码</div>', unsafe_allow_html=True)
+        with st.form("access_form", clear_on_submit=True):
+            _pw = st.text_input("访问密码", type="password", placeholder="输入密码",
+                                label_visibility="collapsed")
+            _remember = st.checkbox("在这台设备上记住我", value=True)
+            _go = st.form_submit_button("进 入", width="stretch")
+        if _go:
+            if _pw.strip() == pw:
+                st.session_state.access_ok = True
+                st.session_state.access_tries = 0
+                st.session_state.access_lock_until = 0
+                if _remember:
+                    _qp_set("k", tok)
+                st.rerun()
+            else:
+                _bad = _tries + 1
+                st.session_state.access_tries = _bad
+                if _bad >= AUTH_MAX_TRIES:
+                    st.session_state.access_tries = 0
+                    st.session_state.access_lock_until = time.time() + AUTH_LOCK_SEC
+                    st.error(f"密码不对，已经错 {AUTH_MAX_TRIES} 次了，先歇 {AUTH_LOCK_SEC} 秒……")
+                else:
+                    st.error(f"密码不对哦……还可以再试 {AUTH_MAX_TRIES - _bad} 次")
+    st.stop()
+
 # ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
+
+# 🔐 v31 访问密码：没解锁之前，页面连一条聊天记录都不加载
+require_access()
 
 # ================= 6.1 启动自检：缺什么当场说清楚，而不是等点到功能才崩 =================
 def startup_issues():
@@ -3166,6 +3358,44 @@ check_events()
 
 # ================= 7. 侧边面板 =================
 with st.expander("⚙️ 设置与记忆"):
+    st.write("### 🔐 访问密码与每日额度")
+    _pw_src = "环境变量/Secrets（APP_PASSWORD）" if ACCESS_PASSWORD_ENV else "settings.json（下面可以直接改）"
+    st.caption(f"当前密码来源：{_pw_src}　·　{quota_summary_text()}")
+    with st.form("access_quota_form"):
+        _qc1, _qc2 = st.columns(2)
+        with _qc1:
+            _new_msg_cap = st.number_input("每天最多聊几句（0=不限）", min_value=0, max_value=2000,
+                                           value=int(daily_msg_cap()), step=5)
+        with _qc2:
+            _new_pro_cap = st.number_input("她每天最多主动几次（0=不限）", min_value=0, max_value=200,
+                                           value=int(proactive_daily_cap()), step=1)
+        _new_pw = st.text_input("新的访问密码（留空=不改）", type="password",
+                                placeholder="至少 4 位，改完下次打开就要用它")
+        if st.form_submit_button("保存额度 / 密码", width="stretch"):
+            _kw = {"daily_msg_cap": int(_new_msg_cap), "proactive_daily_cap": int(_new_pro_cap)}
+            _pw_err = ""
+            if _new_pw.strip():
+                if len(_new_pw.strip()) < 4:
+                    _pw_err = "密码至少要 4 位"
+                else:
+                    _kw["access_password"] = _new_pw.strip()
+            save_settings(**_kw)
+            if _pw_err:
+                st.error(_pw_err)
+            else:
+                if _kw.get("access_password"):
+                    if ACCESS_PASSWORD_ENV:
+                        st.warning("环境变量/Secrets 里的 APP_PASSWORD 优先级更高，这里改的密码不会生效。")
+                    else:
+                        _qp_set("k", auth_token(_kw["access_password"]))
+                st.success("已保存")
+                time.sleep(0.4)
+                st.rerun()
+    if st.button("🚪 退出登录（这台设备）", width="stretch"):
+        st.session_state.access_ok = False
+        _qp_del("k")
+        st.rerun()
+
     st.write("### 📖 她的私人日记")
     _diary_text = load_or_generate_diary()
     # 日记是多段的，用 markdown 硬换行保住分段（否则会挤成一坨）
@@ -4308,7 +4538,7 @@ def run_chat():
     if not st.session_state.get("welcome_back_done"):
         st.session_state.welcome_back_done = True
         _wb_gap = _last_message_gap_minutes()
-        if _wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7) and load_quota() < 200:
+        if _wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7) and quota_ok(load_quota()):
             st.session_state.last_interaction = 0    # 让下面的“主动开口”分支立刻执行
 
     quota = load_quota()
@@ -4317,7 +4547,7 @@ def run_chat():
         st.session_state.last_interaction = current_time_val
         st.session_state.proactive_busy = True
         
-        if not (1 <= hour < 6) and quota < 200:
+        if not (1 <= hour < 6) and quota_ok(quota):
             _pro_gap = _last_message_gap_minutes()
             trigger_prompt = (f"【系统指令：⚠️ 现在是 {time_str}（{slot_name}）。"
                               f"本时段严禁出现这些词：{_time_forbid_words(hour)}。"
@@ -4486,10 +4716,19 @@ def handle_chat_input(prompt):
                 st.toast("没有可以撤回的消息了", icon="↩️")
             st.rerun()
 
+        # 💰 每日额度（v31）：今天的句数聊满了就停手，免得 API 费用失控
+        _cap_today = daily_msg_cap()
+        _usage_today = load_daily_usage()
+        if _cap_today > 0 and int(_usage_today.get("user_msgs", 0)) >= _cap_today:
+            st.session_state.quota_notice = (
+                f"今天的 {_cap_today} 句额度已经聊完啦……明天再来找我，我在这儿等你。")
+            st.rerun()
+
         # 这条消息让好感度发生了改变，下一轮刷新时结算一次剧情事件
         st.session_state.event_check_pending = True
         
         st.session_state.user_msg_count += 1
+        bump_daily_usage(user_msg=1)
         
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
@@ -4799,6 +5038,10 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
+_quota_notice = st.session_state.pop("quota_notice", None)
+if _quota_notice:
+    st.warning(_quota_notice)
+
 _CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…"
 try:
     _chat_accepts_file = "accept_file" in inspect.signature(st.chat_input).parameters
