@@ -319,10 +319,10 @@ MEMORY_AUDIT_FILE = "memory_audit.json"  # 最近一次「记忆校准」的报�
 MEMORY_AUDIT_MAX_ADD = 3                 # 每次校准最多补 3 条新记忆，防止一次灌太多
 MEMORY_AUDIT_MAX_CHARS = 7000            # 喂给模型的聊天摘要最多这么多字（取最近的）
 
-# 💰 额度控制（v31）：每天最多聊几句、她每天最多主动几次 —— 防止 API 费用失控
-DAILY_USAGE_FILE = "daily_usage.txt"     # 今天宝宝已经说了几句（按天自动归零）
-DAILY_MSG_CAP_DEFAULT = 30               # 每天最多回复 30 条（设置面板里可改，0 = 不限）
+# 💰 主动开口控制（v31/v38）：聊天不限量；她每天最多主动几次 + 多久没收到消息后主动开口
+DAILY_USAGE_FILE = "daily_usage.txt"     # 今天宝宝已经说了几句（按天自动归零，仅统计）
 PROACTIVE_CAP_DEFAULT = 6                # 她每天最多主动开口 6 次（0 = 不限）
+PROACTIVE_IDLE_MINUTES_DEFAULT = 30      # 宝宝多久没说话后她才主动开口（分钟，0 = 不主动）
 
 # 🌟 她发照片：先让大模型想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
@@ -833,8 +833,8 @@ def apply_full_backup(data):
             _clean["photo_look"] = _saved["photo_look"].strip()
         if isinstance(_saved.get("photo_ref_url"), str):
             _clean["photo_ref_url"] = _saved["photo_ref_url"].strip()
-        # 💰 额度上限跟着备份走（明文密码不跟着走：万一备份来自别处，避免把人锁在门外）
-        for _cap_key in ("daily_msg_cap", "proactive_daily_cap"):
+        # 💰 主动开口设置跟着备份走（明文密码不跟着走：万一备份来自别处，避免把人锁在门外）
+        for _cap_key in ("proactive_daily_cap", "proactive_idle_minutes"):
             if _cap_key in _saved:
                 try:
                     _clean[_cap_key] = max(0, int(_saved[_cap_key]))
@@ -1915,7 +1915,7 @@ def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
-# ================= 3.0.1 额度（v31）：每天聊几句 / 她主动几次 =================
+# ================= 3.0.1 主动开口（v31/v38）：她主动几次 / 多久没收到消息后主动 =================
 def _int_setting(key, default):
     """从 settings.json 读一个整数开关；读坏了就用默认值，绝不抛异常。"""
     try:
@@ -1923,13 +1923,13 @@ def _int_setting(key, default):
     except Exception:
         return int(default)
 
-def daily_msg_cap():
-    """每天最多回复多少条宝宝的消息。0 = 不限。"""
-    return max(0, min(2000, _int_setting("daily_msg_cap", DAILY_MSG_CAP_DEFAULT)))
-
 def proactive_daily_cap():
     """她每天最多主动开口多少次。0 = 不限。"""
     return max(0, min(200, _int_setting("proactive_daily_cap", PROACTIVE_CAP_DEFAULT)))
+
+def proactive_idle_minutes():
+    """宝宝多久没说话后她才主动开口（分钟）。0 = 不主动开口。"""
+    return max(0, min(1440, _int_setting("proactive_idle_minutes", PROACTIVE_IDLE_MINUTES_DEFAULT)))
 
 def quota_ok(count):
     """今天的主动开口次数还没用完就算 OK；设成 0 表示不限。"""
@@ -1975,11 +1975,11 @@ def bump_daily_usage(user_msg=0, api_call=0):
 def quota_summary_text():
     """给设置面板显示的一行额度状态。"""
     u = load_daily_usage()
-    msg_cap = daily_msg_cap()
     pro_cap = proactive_daily_cap()
-    msg_txt = f"{u.get('user_msgs', 0)}/{msg_cap}" if msg_cap > 0 else f"{u.get('user_msgs', 0)}/不限"
+    idle = proactive_idle_minutes()
     pro_txt = f"{load_quota()}/{pro_cap}" if pro_cap > 0 else f"{load_quota()}/不限"
-    return f"今天已聊 {msg_txt} 句 · 她已主动开口 {pro_txt} 次"
+    idle_txt = f"空闲 {idle} 分钟后主动开口" if idle > 0 else "不主动开口"
+    return f"今天已聊 {u.get('user_msgs', 0)} 句（不限量） · 她已主动开口 {pro_txt} 次 · {idle_txt}"
 
 # ================= 3.1 好感度剧情事件 =================
 def affection_tier(score):
@@ -3358,21 +3358,22 @@ check_events()
 
 # ================= 7. 侧边面板 =================
 with st.expander("⚙️ 设置与记忆"):
-    st.write("### 🔐 访问密码与每日额度")
+    st.write("### 🔐 访问密码与主动开口")
     _pw_src = "环境变量/Secrets（APP_PASSWORD）" if ACCESS_PASSWORD_ENV else "settings.json（下面可以直接改）"
     st.caption(f"当前密码来源：{_pw_src}　·　{quota_summary_text()}")
+    st.caption("聊天不设上限；这里只控制她主动开口的次数和间隔（改完保存即可）。")
     with st.form("access_quota_form"):
         _qc1, _qc2 = st.columns(2)
         with _qc1:
-            _new_msg_cap = st.number_input("每天最多聊几句（0=不限）", min_value=0, max_value=2000,
-                                           value=int(daily_msg_cap()), step=5)
-        with _qc2:
             _new_pro_cap = st.number_input("她每天最多主动几次（0=不限）", min_value=0, max_value=200,
                                            value=int(proactive_daily_cap()), step=1)
+        with _qc2:
+            _new_idle = st.number_input("多久没收到消息后主动开口（分钟，0=不主动）", min_value=0, max_value=1440,
+                                        value=int(proactive_idle_minutes()), step=5)
         _new_pw = st.text_input("新的访问密码（留空=不改）", type="password",
                                 placeholder="至少 4 位，改完下次打开就要用它")
-        if st.form_submit_button("保存额度 / 密码", width="stretch"):
-            _kw = {"daily_msg_cap": int(_new_msg_cap), "proactive_daily_cap": int(_new_pro_cap)}
+        if st.form_submit_button("保存设置 / 密码", width="stretch"):
+            _kw = {"proactive_daily_cap": int(_new_pro_cap), "proactive_idle_minutes": int(_new_idle)}
             _pw_err = ""
             if _new_pw.strip():
                 if len(_new_pw.strip()) < 4:
@@ -4538,12 +4539,15 @@ def run_chat():
     if not st.session_state.get("welcome_back_done"):
         st.session_state.welcome_back_done = True
         _wb_gap = _last_message_gap_minutes()
-        if _wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7) and quota_ok(load_quota()):
+        if (_wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7)
+                and quota_ok(load_quota()) and proactive_idle_minutes() > 0):
             st.session_state.last_interaction = 0    # 让下面的“主动开口”分支立刻执行
 
     quota = load_quota()
     current_time_val = time.time()
-    if current_time_val - st.session_state.last_interaction > 300 and not st.session_state.proactive_busy:
+    _pro_idle_sec = proactive_idle_minutes() * 60
+    if (_pro_idle_sec > 0 and current_time_val - st.session_state.last_interaction > _pro_idle_sec
+            and not st.session_state.proactive_busy):
         st.session_state.last_interaction = current_time_val
         st.session_state.proactive_busy = True
         
@@ -4714,14 +4718,6 @@ def handle_chat_input(prompt):
                 st.toast("↩️ 已撤回上一条消息，她也一起忘了" + (_fsum or ""), icon="🧠" if _fsum else "↩️")
             else:
                 st.toast("没有可以撤回的消息了", icon="↩️")
-            st.rerun()
-
-        # 💰 每日额度（v31）：今天的句数聊满了就停手，免得 API 费用失控
-        _cap_today = daily_msg_cap()
-        _usage_today = load_daily_usage()
-        if _cap_today > 0 and int(_usage_today.get("user_msgs", 0)) >= _cap_today:
-            st.session_state.quota_notice = (
-                f"今天的 {_cap_today} 句额度已经聊完啦……明天再来找我，我在这儿等你。")
             st.rerun()
 
         # 这条消息让好感度发生了改变，下一轮刷新时结算一次剧情事件
@@ -5038,10 +5034,6 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
-_quota_notice = st.session_state.pop("quota_notice", None)
-if _quota_notice:
-    st.warning(_quota_notice)
-
 _CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…"
 try:
     _chat_accepts_file = "accept_file" in inspect.signature(st.chat_input).parameters
