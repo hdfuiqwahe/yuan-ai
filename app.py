@@ -3183,8 +3183,11 @@ st.markdown("""
     .stage-fallback { position: absolute; inset: 0; border-radius: 20px; background: linear-gradient(160deg, #3a2a5c 0%, #221733 100%); display: flex; align-items: center; justify-content: center; font-size: 54px; overflow: hidden; }
     .stage-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; border-radius: 20px; border: 2px solid rgba(255, 255, 255, .72); box-shadow: 0 14px 30px rgba(10, 4, 26, .55), 0 0 22px rgba(255, 170, 235, .22); user-select: none; -webkit-user-drag: none; transition: opacity .35s ease; z-index: 2; opacity: 1; }
     .stage-img.broken { display: none; }
-    /* 眨眼：直接叠一张闭眼帧（媒体管道按人脸关键点生成的羽化眼睑 + 睫毛线），比肤色色块自然 */
-    .stage-closed { z-index: 3; opacity: 0; pointer-events: none; animation: stageBlink 5.6s infinite ease-in-out; }
+    /* 眨眼：4 帧短动画（睁 → 微闭 → 半闭 → 闭），由 JS 随机触发，节奏更接近真人；帧瞬间切换不拖影 */
+    .stage-quarter, .stage-half, .stage-closed { z-index: 3; opacity: 0; pointer-events: none; transition: none; }
+    .stage-figure.blink-quarter .stage-quarter { opacity: 1; }
+    .stage-figure.blink-half .stage-half { opacity: 1; }
+    .stage-figure.blink-closed .stage-closed { opacity: 1; }
     .avatar-stage.talking .stage-breathe { animation: stageTalk 1.05s ease-in-out infinite; }
     .avatar-stage.talking .stage-halo { animation: haloTalk 1.05s ease-in-out infinite; }
     .stage-bubble { position: absolute; right: -10px; top: -8px; z-index: 4; display: flex; align-items: center; gap: 3px; padding: 6px 8px; border-radius: 12px 12px 12px 4px; background: #fff; box-shadow: 0 3px 10px rgba(80, 50, 130, .2); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .2s ease, transform .2s ease; pointer-events: none; }
@@ -3220,7 +3223,6 @@ st.markdown("""
     @keyframes stageTalk { 0%, 100% { transform: translateY(0) scale(1.008) rotate(-0.4deg); } 50% { transform: translateY(-4px) scale(1.018) rotate(0.5deg); } }
     @keyframes haloBreath { 0%, 100% { opacity: .72; transform: translate(-50%, -50%) scale(.96); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.03); } }
     @keyframes haloTalk { 0%, 100% { opacity: .9; transform: translate(-50%, -50%) scale(.98); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); } }
-    @keyframes stageBlink { 0%, 90.5%, 97.5%, 100% { opacity: 0; } 92%, 96% { opacity: 1; } }
     @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(255, 177, 224, .5); } 70% { box-shadow: 0 0 0 5px rgba(255, 177, 224, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 177, 224, 0); } }
     @keyframes dotBounce { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
     @keyframes barDance { 0%, 100% { height: 4px; } 50% { height: 12px; } }
@@ -3394,7 +3396,7 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "34"
+_asset_v = "35"
 _stage_html = f"""
 <div class="avatar-stage" aria-label="司徒静秋的3D虚拟形象">
   <div class="stage-info">
@@ -3415,6 +3417,8 @@ _stage_html = f"""
         <div class="stage-breathe">
           <div class="stage-fallback"><span>👩</span></div>
           <img class="stage-img" src="app/static/avatar_3d.jpg?v={_asset_v}" alt="司徒静秋3D虚拟形象（夏柠柒）" draggable="false">
+          <img class="stage-img stage-quarter" src="app/static/avatar_3d_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img stage-half" src="app/static/avatar_3d_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
           <img class="stage-img stage-closed" src="app/static/avatar_3d_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
         </div>
       </div>
@@ -3515,7 +3519,31 @@ _AVATAR_JS = r"""
       }
     }
   }
+  function runBlink() {
+    var fig = document.querySelector('.stage-figure');
+    if (!fig) return;
+    fig.classList.add('blink-quarter');
+    setTimeout(function () { fig.classList.remove('blink-quarter'); fig.classList.add('blink-half'); }, 45);
+    setTimeout(function () { fig.classList.remove('blink-half'); fig.classList.add('blink-closed'); }, 90);
+    setTimeout(function () { fig.classList.remove('blink-closed'); fig.classList.add('blink-half'); }, 150);
+    setTimeout(function () { fig.classList.remove('blink-half'); fig.classList.add('blink-quarter'); }, 195);
+    setTimeout(function () { fig.classList.remove('blink-quarter'); }, 240);
+  }
+  function scheduleBlink() {
+    if (A.blinkTimer) return;
+    var wait = 2200 + Math.random() * 3400;
+    A.blinkTimer = setTimeout(function () {
+      A.blinkTimer = 0;
+      var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!document.hidden && !calm) {
+        runBlink();
+        if (Math.random() < 0.18) setTimeout(runBlink, 210);
+      }
+      scheduleBlink();
+    }, wait);
+  }
   if (!A.timer) A.timer = setInterval(tick, 160);
+  scheduleBlink();
   if (!A.scrollBound) {
     A.scrollBound = true;
     var onScroll = function () {
