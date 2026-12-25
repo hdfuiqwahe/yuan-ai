@@ -17,7 +17,6 @@ import io
 import random 
 import inspect 
 from functools import lru_cache 
-import hashlib
 
 try:
     import edge_tts
@@ -304,7 +303,7 @@ MEMORY_HARD_MAX = 160          # 压缩一直失败时的兜底硬上限，超�
 MEMORY_COMPRESS_MAX_LINES = 6  # 早期记忆压缩后最多保留几条
 EVENT_STATE_FILE = "event_state.json"
 EVENT_COOLDOWN_SEC = 15 * 60   # 两次剧情之间至少隔 15 分钟，防止连着刷出来
-EVENT_DAILY_CAP = 2            # 每天最多随机触发 2 次（v31 降额度：少调一次模型，也少刷屏）
+EVENT_DAILY_CAP = 4            # 每天最多随机触发 4 次，防止刷屏
 EVENT_RANDOM_CHANCE = {0: 0.04, 1: 0.06, 2: 0.09, 3: 0.12}  # 好感度越高，剧情越容易触发
 RECALL_MAX_TURNS = 3   # 只允许撤回最近 3 条自己发的消息，避免把太早的历史改乱
 ASKED_Q_FILE = "asked_questions.json"   # 今天她已经问过的问题（自动从聊天记录里重建），防重复提问
@@ -318,11 +317,6 @@ MEMORY_CLOUD_EVERY = 2                  # 每更新 2 条长期记忆，就自�
 MEMORY_AUDIT_FILE = "memory_audit.json"  # 最近一次「记忆校准」的报告：删了什么、补了什么
 MEMORY_AUDIT_MAX_ADD = 3                 # 每次校准最多补 3 条新记忆，防止一次灌太多
 MEMORY_AUDIT_MAX_CHARS = 7000            # 喂给模型的聊天摘要最多这么多字（取最近的）
-
-# 💰 额度控制（v31）：每天最多聊几句、她每天最多主动几次 —— 防止 API 费用失控
-DAILY_USAGE_FILE = "daily_usage.txt"     # 今天宝宝已经说了几句（按天自动归零）
-DAILY_MSG_CAP_DEFAULT = 30               # 每天最多回复 30 条（设置面板里可改，0 = 不限）
-PROACTIVE_CAP_DEFAULT = 6                # 她每天最多主动开口 6 次（0 = 不限）
 
 # 🌟 她发照片：先让大模型想画面，再让智谱 CogView-3-Flash（免费）把“此刻的生活照”画出来
 PHOTO_DIR = "her_photos"                # 生成的原图在本地留一份（会自动轮换）
@@ -833,13 +827,6 @@ def apply_full_backup(data):
             _clean["photo_look"] = _saved["photo_look"].strip()
         if isinstance(_saved.get("photo_ref_url"), str):
             _clean["photo_ref_url"] = _saved["photo_ref_url"].strip()
-        # 💰 额度上限跟着备份走（明文密码不跟着走：万一备份来自别处，避免把人锁在门外）
-        for _cap_key in ("daily_msg_cap", "proactive_daily_cap"):
-            if _cap_key in _saved:
-                try:
-                    _clean[_cap_key] = max(0, int(_saved[_cap_key]))
-                except Exception:
-                    pass
         if _clean:
             save_settings(**_clean)
         st.session_state.voice_enabled = bool(_clean.get("voice_enabled", st.session_state.get("voice_enabled", True)))
@@ -1915,72 +1902,6 @@ def save_quota(count):
     today = get_bj_time().strftime("%Y-%m-%d")
     with open(QUOTA_FILE, "w", encoding="utf-8") as f: f.write(f"{today},{count}")
 
-# ================= 3.0.1 额度（v31）：每天聊几句 / 她主动几次 =================
-def _int_setting(key, default):
-    """从 settings.json 读一个整数开关；读坏了就用默认值，绝不抛异常。"""
-    try:
-        return int(str(load_settings().get(key, default)).strip())
-    except Exception:
-        return int(default)
-
-def daily_msg_cap():
-    """每天最多回复多少条宝宝的消息。0 = 不限。"""
-    return max(0, min(2000, _int_setting("daily_msg_cap", DAILY_MSG_CAP_DEFAULT)))
-
-def proactive_daily_cap():
-    """她每天最多主动开口多少次。0 = 不限。"""
-    return max(0, min(200, _int_setting("proactive_daily_cap", PROACTIVE_CAP_DEFAULT)))
-
-def quota_ok(count):
-    """今天的主动开口次数还没用完就算 OK；设成 0 表示不限。"""
-    cap = proactive_daily_cap()
-    try:
-        count = int(count)
-    except Exception:
-        count = 0
-    return True if cap <= 0 else count < cap
-
-def load_daily_usage():
-    """返回 {'date': 'YYYY-MM-DD', 'user_msgs': N, 'api_calls': M}；跨天自动归零。"""
-    today = get_bj_time().strftime("%Y-%m-%d")
-    try:
-        if os.path.exists(DAILY_USAGE_FILE):
-            with open(DAILY_USAGE_FILE, "r", encoding="utf-8") as f:
-                parts = f.read().strip().split(",")
-            if len(parts) >= 3 and parts[0] == today:
-                return {"date": today, "user_msgs": int(parts[1]), "api_calls": int(parts[2])}
-    except Exception:
-        pass
-    return {"date": today, "user_msgs": 0, "api_calls": 0}
-
-def save_daily_usage(usage):
-    today = get_bj_time().strftime("%Y-%m-%d")
-    out = {"date": today,
-           "user_msgs": int((usage or {}).get("user_msgs", 0) or 0),
-           "api_calls": int((usage or {}).get("api_calls", 0) or 0)}
-    try:
-        with open(DAILY_USAGE_FILE, "w", encoding="utf-8") as f:
-            f.write(f"{out['date']},{out['user_msgs']},{out['api_calls']}")
-    except Exception:
-        pass
-    return out
-
-def bump_daily_usage(user_msg=0, api_call=0):
-    """记一笔今天的用量（写盘失败也不影响聊天）。"""
-    u = load_daily_usage()
-    u["user_msgs"] = int(u.get("user_msgs", 0)) + int(user_msg)
-    u["api_calls"] = int(u.get("api_calls", 0)) + int(api_call)
-    return save_daily_usage(u)
-
-def quota_summary_text():
-    """给设置面板显示的一行额度状态。"""
-    u = load_daily_usage()
-    msg_cap = daily_msg_cap()
-    pro_cap = proactive_daily_cap()
-    msg_txt = f"{u.get('user_msgs', 0)}/{msg_cap}" if msg_cap > 0 else f"{u.get('user_msgs', 0)}/不限"
-    pro_txt = f"{load_quota()}/{pro_cap}" if pro_cap > 0 else f"{load_quota()}/不限"
-    return f"今天已聊 {msg_txt} 句 · 她已主动开口 {pro_txt} 次"
-
 # ================= 3.1 好感度剧情事件 =================
 def affection_tier(score):
     try:
@@ -2805,121 +2726,8 @@ def generate_audio_base64(text, voice_id, custom_rate=None, custom_pitch=None):
         return base64.b64encode(audio_bytes).decode(), max(1, len(clean_text) // 3)
     except Exception: return None, 0
 
-# ================= 5.9 访问密码（v31）：公开链接也能锁住 =================
-# 优先级：环境变量/Secrets 的 APP_PASSWORD > settings.json 里的 access_password > 内置默认值
-ACCESS_PASSWORD_ENV = (os.getenv("APP_PASSWORD", "") or _get_secret("APP_PASSWORD") or "").strip()
-DEFAULT_ACCESS_PASSWORD = "Jingqiu@2024"
-_AUTH_SALT = "situ-jingqiu-access-v31"
-AUTH_MAX_TRIES = 5      # 连续输错几次就暂时锁一下，防暴力试密码
-AUTH_LOCK_SEC = 30
-
-def current_access_password():
-    """当前生效的访问密码。"""
-    pw = ACCESS_PASSWORD_ENV
-    if not pw:
-        try:
-            pw = str(load_settings().get("access_password", "") or "").strip()
-        except Exception:
-            pw = ""
-    return pw or DEFAULT_ACCESS_PASSWORD
-
-def auth_token(pw):
-    """把密码换成短令牌放进网址，用于「记住这台设备」，URL 里不出现明文密码。"""
-    return hashlib.sha256((_AUTH_SALT + "|" + str(pw)).encode("utf-8")).hexdigest()[:20]
-
-def _qp_get(key):
-    try:
-        v = st.query_params.get(key)
-        if isinstance(v, (list, tuple)):
-            v = v[0] if v else ""
-        return str(v or "")
-    except Exception:
-        return ""
-
-def _qp_set(key, value):
-    try:
-        st.query_params[key] = str(value)
-    except Exception:
-        pass
-
-def _qp_del(key):
-    try:
-        if key in st.query_params:
-            del st.query_params[key]
-    except Exception:
-        pass
-
-def _login_css():
-    st.markdown("""
-<style>
-    #MainMenu, footer, header { visibility: hidden; }
-    [data-testid="stHeader"] { display: none !important; }
-    .stApp {
-        background: linear-gradient(160deg, #e0c3fc 0%, #c9b6f7 40%, #8ec5fc 100%) !important;
-        background-repeat: no-repeat !important; background-size: 100% 100% !important;
-    }
-    .lock-title { text-align:center; font-size:1.55rem; font-weight:700; color:#4b3b6b;
-                  letter-spacing:.06em; margin: 13vh 0 6px 0; }
-    .lock-sub { text-align:center; font-size:.85rem; color:#6b5b8a; margin-bottom:14px; }
-    [data-testid="stForm"] { background: rgba(255,255,255,.55);
-        border: 1px solid rgba(255,255,255,.72); border-radius: 18px;
-        padding: 16px 14px 6px 14px; box-shadow: 0 10px 30px rgba(90,70,140,.12); }
-</style>
-""", unsafe_allow_html=True)
-
-def require_access():
-    """没通过密码就不往下执行——挡在加载人设、聊天记录、调用 API 之前。"""
-    pw = current_access_password()
-    if not pw:
-        return
-    tok = auth_token(pw)
-    if st.session_state.get("access_ok"):
-        return
-    if _qp_get("k") and _qp_get("k") == tok:
-        st.session_state.access_ok = True
-        return
-
-    _login_css()
-    _tries = int(st.session_state.get("access_tries", 0) or 0)
-    _lock_until = float(st.session_state.get("access_lock_until", 0) or 0)
-    _now = time.time()
-    if _tries >= AUTH_MAX_TRIES and _now < _lock_until:
-        st.warning(f"输错太多次啦，{int(_lock_until - _now) + 1} 秒后再试……")
-        st.stop()
-
-    _, _mid, _ = st.columns([1, 2.4, 1])
-    with _mid:
-        st.markdown('<div class="lock-title">🔐 司徒静秋</div>', unsafe_allow_html=True)
-        st.markdown('<div class="lock-sub">这里只属于我们两个人……请输入访问密码</div>', unsafe_allow_html=True)
-        with st.form("access_form", clear_on_submit=True):
-            _pw = st.text_input("访问密码", type="password", placeholder="输入密码",
-                                label_visibility="collapsed")
-            _remember = st.checkbox("在这台设备上记住我", value=True)
-            _go = st.form_submit_button("进 入", width="stretch")
-        if _go:
-            if _pw.strip() == pw:
-                st.session_state.access_ok = True
-                st.session_state.access_tries = 0
-                st.session_state.access_lock_until = 0
-                if _remember:
-                    _qp_set("k", tok)
-                st.rerun()
-            else:
-                _bad = _tries + 1
-                st.session_state.access_tries = _bad
-                if _bad >= AUTH_MAX_TRIES:
-                    st.session_state.access_tries = 0
-                    st.session_state.access_lock_until = time.time() + AUTH_LOCK_SEC
-                    st.error(f"密码不对，已经错 {AUTH_MAX_TRIES} 次了，先歇 {AUTH_LOCK_SEC} 秒……")
-                else:
-                    st.error(f"密码不对哦……还可以再试 {AUTH_MAX_TRIES - _bad} 次")
-    st.stop()
-
 # ================= 6. 页面初始化与UI注入 =================
 st.set_page_config(page_title="专属恋人", page_icon="📖", layout="centered")
-
-# 🔐 v31 访问密码：没解锁之前，页面连一条聊天记录都不加载
-require_access()
 
 # ================= 6.1 启动自检：缺什么当场说清楚，而不是等点到功能才崩 =================
 def startup_issues():
@@ -3061,9 +2869,9 @@ st.markdown("""
         border-right-width: 0 !important;
     }
     /* 彻底清掉任何"半透明叠加"：聊天区所有元素强制不透明（手机/浏览器把祖先层叠成半透明时，文字会整体发灰） */
-    [data-testid="stAppViewContainer"] *:not(.avatar-stage):not(.avatar-stage *),
-    [data-testid="stAppViewContainer"] *:not(.avatar-stage):not(.avatar-stage *)::before,
-    [data-testid="stAppViewContainer"] *:not(.avatar-stage):not(.avatar-stage *)::after {
+    [data-testid="stAppViewContainer"] *,
+    [data-testid="stAppViewContainer"] *::before,
+    [data-testid="stAppViewContainer"] *::after {
         opacity: 1 !important;
         filter: none !important;
         -webkit-filter: none !important;
@@ -3127,120 +2935,62 @@ st.markdown("""
         padding-left: 1rem !important;
         padding-right: 1rem !important;
     }
-    /* ===== v36 顶部 Q 版紫发虚拟形象，常驻、呼吸、四帧眨眼、说话浮动、轻倾斜 ===== */
-    /* 让包住形象卡的元素容器负责吸顶：sticky 必须作用在横跨整页的父块上，
-       否则滚动出 stMarkdown 自身高度后卡片就会跟着滚走 */
-    [data-testid="stElementContainer"]:has(.avatar-stage) {
-        position: sticky;
-        top: 8px;
-        z-index: 40;
-    }
-    .avatar-stage {
-        --rx: 0deg;
-        --ry: 0deg;
-        position: relative;
+    /* 顶部信息卡：头像 + 名字 + 好感度/城市/时间，一眼看完 */
+    .love-head {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        background:
-            radial-gradient(120% 170% at 88% 8%, rgba(255, 172, 232, .32) 0%, rgba(255, 172, 232, 0) 46%),
-            linear-gradient(135deg, #241a3d 0%, #3a285c 50%, #5b3679 100%);
-        border: 1px solid rgba(255, 255, 255, .26);
-        border-radius: 24px;
-        padding: 16px 18px;
+        gap: 12px;
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(255, 255, 255, 0.6);
+        border-radius: 18px;
+        padding: 10px 14px;
         margin: 0 0 8px 0;
-        box-shadow: 0 14px 36px rgba(42, 22, 78, .36), inset 0 1px 0 rgba(255, 255, 255, .22);
+        box-shadow: 0 4px 14px rgba(80, 60, 130, 0.10);
+    }
+    .love-avatar {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        object-fit: cover;
+        flex-shrink: 0;
+        box-shadow: 0 2px 5px rgba(90, 70, 140, 0.18);
+    }
+    .love-emoji {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        background: #f3eefc;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 26px;
+        flex-shrink: 0;
+    }
+    .love-meta { flex: 1; min-width: 0; }
+    .love-name {
+        font-size: 17px;
+        font-weight: 700;
+        color: #3b2d5c;
+        line-height: 1.25;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .love-ver {
+        font-size: 10px;
+        font-weight: 500;
+        color: #8a7fa8;
+        background: rgba(255, 255, 255, 0.75);
+        padding: 1px 5px;
+        border-radius: 6px;
+    }
+    .love-sub {
+        font-size: 12px;
+        color: #7a6f96;
+        margin-top: 4px;
+        white-space: nowrap;
         overflow: hidden;
-        perspective: 900px;
-        transition: padding .22s ease, border-radius .22s ease, box-shadow .22s ease, gap .22s ease;
-    }
-    .avatar-stage::before {
-        content: "";
-        position: absolute; inset: -40% -10% auto auto; width: 70%; height: 160%;
-        background: radial-gradient(closest-side, rgba(255, 150, 224, .18), rgba(255, 150, 224, 0) 70%);
-        pointer-events: none; z-index: 0;
-    }
-    .stage-info { position: relative; z-index: 2; flex: 1 1 auto; min-width: 0; }
-    .stage-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .stage-name { font-size: 20px; font-weight: 700; color: #fff; line-height: 1.2; letter-spacing: .5px; text-shadow: 0 2px 10px rgba(0, 0, 0, .3); }
-    .stage-ver { font-size: 10px; font-weight: 500; color: #f3e9ff; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .2); padding: 1px 6px; border-radius: 6px; }
-    .stage-live { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #f6ebff; background: rgba(255, 255, 255, .13); padding: 2px 8px; border-radius: 999px; }
-    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #ffb1e0; display: inline-block; animation: livePulse 2.4s ease-out infinite; }
-    .avatar-stage.talking .live-dot { background: #ffd166; animation-duration: 1.1s; }
-    .avatar-stage.talking .stage-live { color: #ffe3a6; }
-    .stage-sub { font-size: 13px; color: #f4dcff; margin-top: 8px; line-height: 1.45; }
-    .stage-meta { font-size: 12px; color: rgba(240, 228, 255, .78); margin-top: 3px; line-height: 1.45; }
-    .stage-quote { font-size: 13px; color: #ffe7f6; margin-top: 8px; line-height: 1.55; font-style: italic; max-width: 22em; }
-    .stage-model { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding: 3px 9px; border-radius: 999px; font-size: 11px; color: #ffe9f8; background: linear-gradient(135deg, rgba(255, 140, 220, .26), rgba(170, 130, 255, .22)); border: 1px solid rgba(255, 255, 255, .26); }
-    .stage-model b { font-size: 10px; letter-spacing: .5px; padding: 1px 4px; border-radius: 4px; background: #ffd7f2; color: #5b2b74; }
-    .stage-visual { position: relative; flex: 0 0 152px; width: 152px; display: flex; flex-direction: column; align-items: center; z-index: 1; perspective: 800px; }
-    .stage-halo { position: absolute; left: 50%; top: 46%; width: 236px; height: 236px; transform: translate(-50%, -50%); background: radial-gradient(closest-side, rgba(255, 200, 245, .55), rgba(186, 140, 255, .25) 55%, rgba(186, 140, 255, 0) 72%); z-index: 0; pointer-events: none; animation: haloBreath 5.2s ease-in-out infinite; }
-    .stage-floor { position: absolute; left: 50%; bottom: -12px; width: 140px; height: 24px; transform: translateX(-50%); background: radial-gradient(closest-side, rgba(255, 160, 230, .4), rgba(255, 160, 230, 0) 75%); z-index: 0; pointer-events: none; }
-    .stage-figure { position: relative; width: 152px; aspect-ratio: 3 / 4; z-index: 1; transform-style: preserve-3d; }
-    .stage-tilt { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateX(var(--rx)) rotateY(var(--ry)); transition: transform .18s ease-out; }
-    .stage-breathe { position: absolute; inset: 0; transform-origin: 50% 100%; animation: stageBreathe 4.8s ease-in-out infinite; }
-    .stage-fallback { position: absolute; inset: 0; border-radius: 20px; background: linear-gradient(160deg, #3a2a5c 0%, #221733 100%); display: flex; align-items: center; justify-content: center; font-size: 54px; overflow: hidden; }
-    .stage-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; border-radius: 20px; border: 2px solid rgba(255, 255, 255, .72); box-shadow: 0 14px 30px rgba(10, 4, 26, .55), 0 0 22px rgba(255, 170, 235, .22); user-select: none; -webkit-user-drag: none; transition: opacity .35s ease; z-index: 2; opacity: 1; }
-    .stage-img.broken { display: none; }
-    /* 眨眼：4 帧短动画（睁 → 微闭 → 半闭 → 闭），由 JS 随机触发，节奏更接近真人；帧瞬间切换不拖影 */
-    .stage-quarter, .stage-half, .stage-closed { z-index: 3; opacity: 0; pointer-events: none; transition: none; }
-    .stage-figure.blink-quarter .stage-quarter { opacity: 1; }
-    .stage-figure.blink-half .stage-half { opacity: 1; }
-    .stage-figure.blink-closed .stage-closed { opacity: 1; }
-    .avatar-stage.talking .stage-breathe { animation: stageTalk 1.05s ease-in-out infinite; }
-    .avatar-stage.talking .stage-halo { animation: haloTalk 1.05s ease-in-out infinite; }
-    .stage-bubble { position: absolute; right: -10px; top: -8px; z-index: 4; display: flex; align-items: center; gap: 3px; padding: 6px 8px; border-radius: 12px 12px 12px 4px; background: #fff; box-shadow: 0 3px 10px rgba(80, 50, 130, .2); opacity: 0; transform: translateY(4px) scale(.9); transition: opacity .2s ease, transform .2s ease; pointer-events: none; }
-    .stage-bubble i { width: 4px; height: 4px; border-radius: 50%; background: #a984e0; display: block; animation: dotBounce 1s infinite ease-in-out; }
-    .stage-bubble i:nth-child(2) { animation-delay: .15s; }
-    .stage-bubble i:nth-child(3) { animation-delay: .3s; }
-    .avatar-stage.talking .stage-bubble { opacity: 1; transform: translateY(0) scale(1); }
-    .talk-bars { display: flex; align-items: flex-end; justify-content: center; gap: 3px; height: 14px; margin-top: 6px; opacity: 0; transition: opacity .2s ease; }
-    .talk-bars i { width: 3px; height: 4px; border-radius: 2px; background: #b58ce8; display: block; }
-    .avatar-stage.talking .talk-bars { opacity: 1; }
-    .avatar-stage.talking .talk-bars i { animation: barDance .75s ease-in-out infinite; }
-    .talk-bars i:nth-child(2) { animation-delay: .12s !important; }
-    .talk-bars i:nth-child(3) { animation-delay: .24s !important; }
-    .talk-bars i:nth-child(4) { animation-delay: .36s !important; }
-    /* 滚动后收成小条常驻，不挡聊天 */
-    .avatar-stage.compact { padding: 7px 12px; border-radius: 17px; gap: 10px; box-shadow: 0 6px 18px rgba(42, 22, 78, .3); background: linear-gradient(135deg, rgba(36, 26, 61, .96) 0%, rgba(91, 54, 121, .96) 100%); }
-    .avatar-stage.compact .stage-sub,
-    .avatar-stage.compact .stage-meta,
-    .avatar-stage.compact .stage-quote,
-    .avatar-stage.compact .stage-model,
-    .avatar-stage.compact .talk-bars { display: none; }
-    .avatar-stage.compact .stage-name { font-size: 16px; }
-    .avatar-stage.compact .stage-live { font-size: 10px; padding: 2px 7px; }
-    .avatar-stage.compact .stage-visual { flex-basis: 48px; width: 48px; }
-    .avatar-stage.compact .stage-figure { width: 48px; }
-    .avatar-stage.compact .stage-img { border-radius: 11px; border-width: 1px; box-shadow: 0 3px 8px rgba(10, 4, 26, .4); }
-    .avatar-stage.compact .stage-halo { width: 76px; height: 76px; }
-    .avatar-stage.compact .stage-floor { display: none; }
-    .avatar-stage.compact .stage-tilt { transform: none; }
-    .avatar-stage.compact .stage-bubble { right: -4px; top: -6px; padding: 4px 6px; }
-    .avatar-stage.compact .stage-fallback { font-size: 26px; border-radius: 11px; }
-    @keyframes stageBreathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-2px) scale(1.012); } }
-    @keyframes stageTalk { 0%, 100% { transform: translateY(0) scale(1.008) rotate(-0.4deg); } 50% { transform: translateY(-4px) scale(1.018) rotate(0.5deg); } }
-    @keyframes haloBreath { 0%, 100% { opacity: .72; transform: translate(-50%, -50%) scale(.96); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.03); } }
-    @keyframes haloTalk { 0%, 100% { opacity: .9; transform: translate(-50%, -50%) scale(.98); } 50% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); } }
-    @keyframes livePulse { 0% { box-shadow: 0 0 0 0 rgba(255, 177, 224, .5); } 70% { box-shadow: 0 0 0 5px rgba(255, 177, 224, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 177, 224, 0); } }
-    @keyframes dotBounce { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
-    @keyframes barDance { 0%, 100% { height: 4px; } 50% { height: 12px; } }
-    @media (max-width: 480px) {
-        .avatar-stage { padding: 12px; gap: 10px; border-radius: 20px; }
-        .stage-name { font-size: 19px; }
-        .stage-sub { font-size: 12px; margin-top: 6px; }
-        .stage-meta { font-size: 11px; }
-        .stage-quote { font-size: 12px; margin-top: 6px; }
-        .stage-model { margin-top: 8px; font-size: 10px; }
-        .stage-visual { flex-basis: 118px; width: 118px; }
-        .stage-figure { width: 118px; }
-        .stage-img { border-radius: 16px; object-position: 50% 16%; }
-        .stage-halo { width: 170px; height: 170px; }
-        .stage-fallback { font-size: 40px; }
-        .avatar-stage.compact { padding: 6px 10px; }
-        .avatar-stage.compact .stage-visual { flex-basis: 44px; width: 44px; }
-        .avatar-stage.compact .stage-figure { width: 44px; }
+        text-overflow: ellipsis;
     }
     /* 日期分隔线，替代每条消息上面的时间小字 */
     .day-sep {
@@ -3376,189 +3126,33 @@ if "asked_rebuilt" not in st.session_state:
         pass
     st.session_state.asked_rebuilt = True
 
-# ===== v36 顶部 Q 版紫发虚拟形象（紫发少女），常驻、呼吸、四帧眨眼、说话浮动、轻倾斜 =====
+# ===== v29 顶部信息卡：头像 + 名字 + 好感度/城市/时间，一眼看完 =====
 import html as _html
 
 current_bj_time = get_bj_time().strftime("%m月%d日 %H:%M")
 current_city = load_city() if load_city() else "未设置"
 
 aff = st.session_state.affection
-if aff >= 80:
-    status_text = "💖 情意绵绵"
-    _stage_quote = "今天也想多看你一眼……"
-elif aff >= 50:
-    status_text = "❤️ 温婉相伴"
-    _stage_quote = "你来了，我就安心了……"
-elif aff >= 30:
-    status_text = "💛 略有疏离"
-    _stage_quote = "哼，还记得回来呀……"
+if aff >= 80: status_text = "💖 情意绵绵"
+elif aff >= 50: status_text = "❤️ 温婉相伴"
+elif aff >= 30: status_text = "💛 略有疏离"
+else: status_text = "💔 缘尽于此"
+
+_hdr_avatar = load_avatar()
+if _hdr_avatar.startswith(("data:image", "http")):
+    _hdr_avatar_html = f'<img class="love-avatar" src="{_hdr_avatar}" alt="头像">'
 else:
-    status_text = "💔 缘尽于此"
-    _stage_quote = "……你还知道来找我。"
+    _hdr_avatar_html = f'<div class="love-emoji">{_html.escape(_hdr_avatar or "👧")}</div>'
 
-_asset_v = "37"
-_stage_html = f"""
-<div class="avatar-stage" aria-label="司徒静秋的3D Q版紫发虚拟形象">
-  <div class="stage-info">
-    <div class="stage-name-row">
-      <span class="stage-name">司徒静秋</span>
-      <span class="stage-ver">🎨 v{_asset_v}</span>
-      <span class="stage-live"><i class="live-dot"></i><span class="stage-live-text">在线</span></span>
+st.markdown(f"""
+<div class="love-head">
+    {_hdr_avatar_html}
+    <div class="love-meta">
+        <div class="love-name">司徒静秋 <span class="love-ver">🎨 v29</span></div>
+        <div class="love-sub">{status_text} · ❤️ {aff}/100 · 📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
     </div>
-    <div class="stage-sub">{status_text} · ❤️ {aff}/100</div>
-    <div class="stage-meta">📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
-    <div class="stage-quote">“{_stage_quote}”</div>
-    <div class="stage-model"><b>3D Q版</b> 紫发少女</div>
-  </div>
-  <div class="stage-visual">
-    <div class="stage-halo"></div>
-    <div class="stage-figure">
-      <div class="stage-tilt">
-        <div class="stage-breathe">
-          <div class="stage-fallback"><span>👩</span></div>
-          <img class="stage-img" src="app/static/avatar_q3d.jpg?v={_asset_v}" alt="司徒静秋3D Q版紫发虚拟形象" draggable="false">
-          <img class="stage-img stage-quarter" src="app/static/avatar_q3d_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-half" src="app/static/avatar_q3d_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-closed" src="app/static/avatar_q3d_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-        </div>
-      </div>
-      <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
-    </div>
-    <div class="talk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-    <div class="stage-floor"></div>
-  </div>
 </div>
-"""
-st.markdown(_stage_html, unsafe_allow_html=True)
-
-_AVATAR_JS = r"""
-<script>
-(function () {
-  var A = window.__SJQ_AVATAR__ || (window.__SJQ_AVATAR__ = { timer: 0, scrollBound: false, pointerBound: false, lastSig: null, assistUntil: 0, compact: false, raf: 0 });
-  function audioPlaying() {
-    var audios = document.querySelectorAll('audio');
-    for (var i = 0; i < audios.length; i++) {
-      var a = audios[i];
-      if (!a.paused && !a.ended && a.currentTime > 0.01) return true;
-    }
-    return false;
-  }
-  function assistantSig() {
-    var msgs = document.querySelectorAll('[data-testid="stChatMessage"]');
-    var last = '';
-    for (var i = 0; i < msgs.length; i++) {
-      var c = msgs[i].querySelector('[data-testid="stChatMessageContent"]');
-      if (c && c.getAttribute('aria-label') === 'Chat message from assistant') {
-        last = String(c.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-      }
-    }
-    return msgs.length + '|' + last;
-  }
-  function currentScroll() {
-    var t = window.scrollY || document.documentElement.scrollTop || 0;
-    var main = document.getElementById('stMain');
-    if (main && main.scrollTop > t) t = main.scrollTop;
-    var se = document.scrollingElement;
-    if (se && se.scrollTop > t) t = se.scrollTop;
-    return t;
-  }
-  function resetTilt(stage) {
-    stage.style.setProperty('--rx', '0deg');
-    stage.style.setProperty('--ry', '0deg');
-  }
-  if (!A.pointerBound) {
-    A.pointerBound = true;
-    document.addEventListener('pointermove', function (ev) {
-      if (ev.pointerType === 'touch') return;
-      var stage = ev.target && ev.target.closest ? ev.target.closest('.avatar-stage') : null;
-      if (!stage) return;
-      if (stage.classList.contains('compact')) { resetTilt(stage); return; }
-      var fig = stage.querySelector('.stage-figure');
-      if (!fig) return;
-      var r = fig.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      var px = Math.max(-1, Math.min(1, (ev.clientX - (r.left + r.width / 2)) / (r.width / 2)));
-      var py = Math.max(-1, Math.min(1, (ev.clientY - (r.top + r.height / 2)) / (r.height / 2)));
-      stage.style.setProperty('--ry', (px * 11).toFixed(2) + 'deg');
-      stage.style.setProperty('--rx', (-py * 8).toFixed(2) + 'deg');
-    }, { passive: true });
-    document.addEventListener('pointerout', function (ev) {
-      var stage = ev.target && ev.target.closest ? ev.target.closest('.avatar-stage') : null;
-      if (!stage) return;
-      if (ev.relatedTarget && stage.contains(ev.relatedTarget)) return;
-      resetTilt(stage);
-    }, { passive: true });
-  }
-  function tick() {
-    var stages = document.querySelectorAll('.avatar-stage');
-    if (!stages.length) return;
-    var sig = assistantSig();
-    if (A.lastSig === null || A.lastSig === undefined) {
-      A.lastSig = sig;
-    } else if (sig !== A.lastSig) {
-      A.lastSig = sig;
-      A.assistUntil = Date.now() + 2600;
-    }
-    var speaking = audioPlaying() || Date.now() < A.assistUntil;
-    var top = currentScroll();
-    if (A.compact && top < 40) A.compact = false;
-    else if (!A.compact && top > 96) A.compact = true;
-    for (var i = 0; i < stages.length; i++) {
-      var el = stages[i];
-      el.classList.toggle('talking', speaking);
-      el.classList.toggle('compact', A.compact);
-      if (A.compact) resetTilt(el);
-      var lt = el.querySelector('.stage-live-text');
-      if (lt) {
-        var want = speaking ? '说话中' : '在线';
-        if (lt.textContent !== want) lt.textContent = want;
-      }
-      var imgs = el.querySelectorAll('.stage-img');
-      for (var k = 0; k < imgs.length; k++) {
-        if (imgs[k].complete && imgs[k].naturalWidth === 0) imgs[k].classList.add('broken');
-      }
-    }
-  }
-  function runBlink() {
-    var fig = document.querySelector('.stage-figure');
-    if (!fig) return;
-    fig.classList.add('blink-quarter');
-    setTimeout(function () { fig.classList.remove('blink-quarter'); fig.classList.add('blink-half'); }, 45);
-    setTimeout(function () { fig.classList.remove('blink-half'); fig.classList.add('blink-closed'); }, 90);
-    setTimeout(function () { fig.classList.remove('blink-closed'); fig.classList.add('blink-half'); }, 150);
-    setTimeout(function () { fig.classList.remove('blink-half'); fig.classList.add('blink-quarter'); }, 195);
-    setTimeout(function () { fig.classList.remove('blink-quarter'); }, 240);
-  }
-  function scheduleBlink() {
-    if (A.blinkTimer) return;
-    var wait = 2200 + Math.random() * 3400;
-    A.blinkTimer = setTimeout(function () {
-      A.blinkTimer = 0;
-      var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!document.hidden && !calm) {
-        runBlink();
-        if (Math.random() < 0.18) setTimeout(runBlink, 210);
-      }
-      scheduleBlink();
-    }, wait);
-  }
-  if (!A.timer) A.timer = setInterval(tick, 160);
-  scheduleBlink();
-  if (!A.scrollBound) {
-    A.scrollBound = true;
-    var onScroll = function () {
-      if (A.raf) return;
-      A.raf = requestAnimationFrame(function () { A.raf = 0; tick(); });
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    document.addEventListener('scroll', onScroll, true);
-  }
-  tick();
-})();
-</script>
-"""
-st.html(_AVATAR_JS, unsafe_allow_javascript=True)
-
+""", unsafe_allow_html=True)
 
 if st.session_state.pop("cloud_auto_restored", False):
     st.success("☁️ 云端存档已自动恢复：长期记忆、聊天记录、好感度都从 GitHub 备份找回来了。")
@@ -3572,44 +3166,6 @@ check_events()
 
 # ================= 7. 侧边面板 =================
 with st.expander("⚙️ 设置与记忆"):
-    st.write("### 🔐 访问密码与每日额度")
-    _pw_src = "环境变量/Secrets（APP_PASSWORD）" if ACCESS_PASSWORD_ENV else "settings.json（下面可以直接改）"
-    st.caption(f"当前密码来源：{_pw_src}　·　{quota_summary_text()}")
-    with st.form("access_quota_form"):
-        _qc1, _qc2 = st.columns(2)
-        with _qc1:
-            _new_msg_cap = st.number_input("每天最多聊几句（0=不限）", min_value=0, max_value=2000,
-                                           value=int(daily_msg_cap()), step=5)
-        with _qc2:
-            _new_pro_cap = st.number_input("她每天最多主动几次（0=不限）", min_value=0, max_value=200,
-                                           value=int(proactive_daily_cap()), step=1)
-        _new_pw = st.text_input("新的访问密码（留空=不改）", type="password",
-                                placeholder="至少 4 位，改完下次打开就要用它")
-        if st.form_submit_button("保存额度 / 密码", width="stretch"):
-            _kw = {"daily_msg_cap": int(_new_msg_cap), "proactive_daily_cap": int(_new_pro_cap)}
-            _pw_err = ""
-            if _new_pw.strip():
-                if len(_new_pw.strip()) < 4:
-                    _pw_err = "密码至少要 4 位"
-                else:
-                    _kw["access_password"] = _new_pw.strip()
-            save_settings(**_kw)
-            if _pw_err:
-                st.error(_pw_err)
-            else:
-                if _kw.get("access_password"):
-                    if ACCESS_PASSWORD_ENV:
-                        st.warning("环境变量/Secrets 里的 APP_PASSWORD 优先级更高，这里改的密码不会生效。")
-                    else:
-                        _qp_set("k", auth_token(_kw["access_password"]))
-                st.success("已保存")
-                time.sleep(0.4)
-                st.rerun()
-    if st.button("🚪 退出登录（这台设备）", width="stretch"):
-        st.session_state.access_ok = False
-        _qp_del("k")
-        st.rerun()
-
     st.write("### 📖 她的私人日记")
     _diary_text = load_or_generate_diary()
     # 日记是多段的，用 markdown 硬换行保住分段（否则会挤成一坨）
@@ -4752,7 +4308,7 @@ def run_chat():
     if not st.session_state.get("welcome_back_done"):
         st.session_state.welcome_back_done = True
         _wb_gap = _last_message_gap_minutes()
-        if _wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7) and quota_ok(load_quota()):
+        if _wb_gap is not None and _wb_gap >= 150 and not (1 <= hour < 7) and load_quota() < 200:
             st.session_state.last_interaction = 0    # 让下面的“主动开口”分支立刻执行
 
     quota = load_quota()
@@ -4761,7 +4317,7 @@ def run_chat():
         st.session_state.last_interaction = current_time_val
         st.session_state.proactive_busy = True
         
-        if not (1 <= hour < 6) and quota_ok(quota):
+        if not (1 <= hour < 6) and quota < 200:
             _pro_gap = _last_message_gap_minutes()
             trigger_prompt = (f"【系统指令：⚠️ 现在是 {time_str}（{slot_name}）。"
                               f"本时段严禁出现这些词：{_time_forbid_words(hour)}。"
@@ -4930,19 +4486,10 @@ def handle_chat_input(prompt):
                 st.toast("没有可以撤回的消息了", icon="↩️")
             st.rerun()
 
-        # 💰 每日额度（v31）：今天的句数聊满了就停手，免得 API 费用失控
-        _cap_today = daily_msg_cap()
-        _usage_today = load_daily_usage()
-        if _cap_today > 0 and int(_usage_today.get("user_msgs", 0)) >= _cap_today:
-            st.session_state.quota_notice = (
-                f"今天的 {_cap_today} 句额度已经聊完啦……明天再来找我，我在这儿等你。")
-            st.rerun()
-
         # 这条消息让好感度发生了改变，下一轮刷新时结算一次剧情事件
         st.session_state.event_check_pending = True
         
         st.session_state.user_msg_count += 1
-        bump_daily_usage(user_msg=1)
         
         jealous_words = ["美女", "别的女生", "迪丽热巴", "杨幂", "刘亦菲", "前女友", "小姑娘"]
         is_jealous = any(word in prompt for word in jealous_words)
@@ -5252,10 +4799,6 @@ else:
 # 💬 输入框放在主脚本里（fragment 之外）：
 # fragment 每 60 秒自动重跑，输入框若跟着重跑，同一次提交可能被投递两遍，
 # 于是同一句话被追加两次、她也就回了两次。
-_quota_notice = st.session_state.pop("quota_notice", None)
-if _quota_notice:
-    st.warning(_quota_notice)
-
 _CHAT_INPUT_PLACEHOLDER = "给 司徒静秋 发消息…"
 try:
     _chat_accepts_file = "accept_file" in inspect.signature(st.chat_input).parameters
