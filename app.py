@@ -3127,7 +3127,7 @@ st.markdown("""
         padding-left: 1rem !important;
         padding-right: 1rem !important;
     }
-    /* ===== v34 顶部 3D 虚拟形象：夏柠柒（红果漫剧 3D CG 形象），常驻、呼吸、眨眼、说话浮动、3D 倾斜 ===== */
+    /* ===== v36 顶部 Q 版紫发虚拟形象，常驻、呼吸、四帧眨眼、说话浮动、轻倾斜 ===== */
     /* 让包住形象卡的元素容器负责吸顶：sticky 必须作用在横跨整页的父块上，
        否则滚动出 stMarkdown 自身高度后卡片就会跟着滚走 */
     [data-testid="stElementContainer"]:has(.avatar-stage) {
@@ -3376,7 +3376,7 @@ if "asked_rebuilt" not in st.session_state:
         pass
     st.session_state.asked_rebuilt = True
 
-# ===== v34 顶部 3D 虚拟形象：夏柠柒（红果漫剧 3D CG 形象），常驻、呼吸、眨眼、说话浮动、3D 倾斜 =====
+# ===== v36 顶部 Q 版紫发虚拟形象（紫发少女），常驻、呼吸、四帧眨眼、说话浮动、轻倾斜 =====
 import html as _html
 
 current_bj_time = get_bj_time().strftime("%m月%d日 %H:%M")
@@ -3396,9 +3396,9 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "35"
+_asset_v = "36"
 _stage_html = f"""
-<div class="avatar-stage" aria-label="司徒静秋的3D虚拟形象">
+<div class="avatar-stage" aria-label="司徒静秋的Q版紫发虚拟形象">
   <div class="stage-info">
     <div class="stage-name-row">
       <span class="stage-name">司徒静秋</span>
@@ -3408,7 +3408,7 @@ _stage_html = f"""
     <div class="stage-sub">{status_text} · ❤️ {aff}/100</div>
     <div class="stage-meta">📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
     <div class="stage-quote">“{_stage_quote}”</div>
-    <div class="stage-model"><b>3D</b> 夏柠柒 · 红果漫剧形象</div>
+    <div class="stage-model"><b>Q版</b> 紫发少女</div>
   </div>
   <div class="stage-visual">
     <div class="stage-halo"></div>
@@ -3416,10 +3416,10 @@ _stage_html = f"""
       <div class="stage-tilt">
         <div class="stage-breathe">
           <div class="stage-fallback"><span>👩</span></div>
-          <img class="stage-img" src="app/static/avatar_3d.jpg?v={_asset_v}" alt="司徒静秋3D虚拟形象（夏柠柒）" draggable="false">
-          <img class="stage-img stage-quarter" src="app/static/avatar_3d_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-half" src="app/static/avatar_3d_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-closed" src="app/static/avatar_3d_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img" src="app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋Q版紫发虚拟形象" draggable="false">
+          <img class="stage-img stage-quarter" src="app/static/avatar_anime_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img stage-half" src="app/static/avatar_anime_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img stage-closed" src="app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
         </div>
       </div>
       <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
