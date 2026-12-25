@@ -3396,9 +3396,9 @@ else:
     status_text = "💔 缘尽于此"
     _stage_quote = "……你还知道来找我。"
 
-_asset_v = "36"
+_asset_v = "37"
 _stage_html = f"""
-<div class="avatar-stage" aria-label="司徒静秋的Q版紫发虚拟形象">
+<div class="avatar-stage" aria-label="司徒静秋的3D Q版紫发虚拟形象">
   <div class="stage-info">
     <div class="stage-name-row">
       <span class="stage-name">司徒静秋</span>
@@ -3408,7 +3408,7 @@ _stage_html = f"""
     <div class="stage-sub">{status_text} · ❤️ {aff}/100</div>
     <div class="stage-meta">📍{_html.escape(current_city)} · 🕒 {current_bj_time}</div>
     <div class="stage-quote">“{_stage_quote}”</div>
-    <div class="stage-model"><b>Q版</b> 紫发少女</div>
+    <div class="stage-model"><b>3D Q版</b> 紫发少女</div>
   </div>
   <div class="stage-visual">
     <div class="stage-halo"></div>
@@ -3416,10 +3416,10 @@ _stage_html = f"""
       <div class="stage-tilt">
         <div class="stage-breathe">
           <div class="stage-fallback"><span>👩</span></div>
-          <img class="stage-img" src="app/static/avatar_anime.jpg?v={_asset_v}" alt="司徒静秋Q版紫发虚拟形象" draggable="false">
-          <img class="stage-img stage-quarter" src="app/static/avatar_anime_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-half" src="app/static/avatar_anime_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
-          <img class="stage-img stage-closed" src="app/static/avatar_anime_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img" src="app/static/avatar_q3d.jpg?v={_asset_v}" alt="司徒静秋3D Q版紫发虚拟形象" draggable="false">
+          <img class="stage-img stage-quarter" src="app/static/avatar_q3d_quarter.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img stage-half" src="app/static/avatar_q3d_half.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
+          <img class="stage-img stage-closed" src="app/static/avatar_q3d_closed.jpg?v={_asset_v}" alt="" aria-hidden="true" draggable="false">
         </div>
       </div>
       <div class="stage-bubble" aria-hidden="true"><i></i><i></i><i></i></div>
